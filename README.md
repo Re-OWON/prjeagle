@@ -18,6 +18,7 @@ The bitstream tools move in next.
 |---|---|
 | [docs/db-format.md](docs/db-format.md) | chip database format (format_version 1) |
 | [docs/bitstream-format.md](docs/bitstream-format.md) | raw bitstream container: header commands, frames, CRC16, pre-load, memory blocks |
+| [docs/gate-level-sta.md](docs/gate-level-sta.md) | gate-level Verilog writer and the decoded-bitstream timing analysis (`prjeagle.verilog`, `prjeagle.sta.*`) |
 | [docs/tile-settings.md](docs/tile-settings.md) | `decoded.json`, the term syntax and how terms map to frame bits |
 
 ## Chip database
@@ -41,6 +42,20 @@ with TD, then
 
 and pass the files to the bitstream generator in place of `-`. Keep them out of the repository
 (`.gitignore` covers `*preload*.json`).
+
+## Gate-level netlist and timing of a decoded bitstream
+
+    python -m prjeagle.verilog DB_DIR NL_DIR --top NAME --pll-fin pll0=125.000 -o design.v [--pins pins.csv]
+    python -m prjeagle.sta.sdf --db DB_DIR write decoded.json design.v --iop IOP.json [--checks CHECKS.json] -o design.sdf
+    python -m prjeagle.sta.analyze --db DB_DIR design.v design.sdf --clock NET=MHz ... --tsv sta.tsv
+    python -m prjeagle.sta.compare nextpnr_endpoints.tsv sta.tsv
+
+`prjeagle.verilog` writes the decoded netlist (`python -m prjeagle.netlist`) as `EG_PHY_*` primitives,
+`prjeagle.sta.sdf` annotates it with the delays of the routing in the bitstream, `prjeagle.sta.analyze` runs
+setup / hold analysis on it and `prjeagle.sta.compare` compares the result with nextpnr's endpoint dump.
+See [docs/gate-level-sta.md](docs/gate-level-sta.md). The board-specific inputs (pin file, top module name, PLL
+input clocks, clocks to analyse) are arguments; the IOPATH / checks tables of `prjeagle.sta.sdf` are learned from a
+TD-built design's SDF and stay local like the preload files.
 
 ## License
 
