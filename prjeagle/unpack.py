@@ -14,7 +14,7 @@ byte-identical output,); --reference runs the original pure-Python
 implementation unpack_ref.py (for identity checks).
 
 Usage:
-  unpack.py DB frames.bin [--bram DIR/bram] [--out DIR] [--tiles plb,pib] [--limit N] [-j N] [--reference]
+  unpack.py DB frames.bin [--bram DIR/bram] [--out DIR] [--tiles plb,pib] [--limit N] [-j N] [--cache-dir DIR] [--reference]
   unpack.py --selftest DB     shared-bit (soft) regression, two tiles only (light, runs on the desktop)
 Writes DIR/tiles.txt (one block per used tile), DIR/settings.csv and DIR/decoded.json.
 """

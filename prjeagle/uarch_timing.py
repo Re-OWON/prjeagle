@@ -46,14 +46,14 @@ def pad_norm(tab, nf):
     return res
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("db", help="chip database directory (timing/timinglib.json)")
     ap.add_argument("meta")
     ap.add_argument("iopath")
     ap.add_argument("checks", nargs="?", default=None)
     ap.add_argument("-o", required=True)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     lib = T.load(a.db)
     meta = json.load(open(a.meta))
     out = []

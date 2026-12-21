@@ -1,0 +1,69 @@
+"""prjeagle.uarch_timing on a synthetic chipdb meta carrying pip_class_idx."""
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+
+from prjeagle import uarch_timing
+from tests import synthetic
+
+
+class PadNorm(unittest.TestCase):
+    def test_pull_and_tsmux_leave_the_signature(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = uarch_timing.pad_norm(synthetic.IOPATH, 4)
+        # PULLUP / NONE and TSMUX 0 / INV collapse to one key; the VCCIO=1.8 group is left out
+        pads = [k for k in res if k.startswith("PAD\t")]
+        self.assertEqual(pads, ["PAD\tIOTYPE=LVCMOS33\tdo\tpad"])
+        self.assertEqual(res[pads[0]], [40, 41, 42])
+
+    def test_merged_keys_that_disagree_are_refused(self):
+        tab = {"PAD\tIOTYPE=X;PULLMODE=UP\tdo\tpad": [1, 2, 3], "PAD\tIOTYPE=X;PULLMODE=NONE\tdo\tpad": [1, 2, 4]}
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            uarch_timing.pad_norm(tab, 4)
+
+
+class Main(unittest.TestCase):
+    def run_main(self):
+        tmp = tempfile.TemporaryDirectory(prefix="prjeagle-test-")
+        self.addCleanup(tmp.cleanup)
+        d = tmp.name
+        db, meta, iop = synthetic.write_db(d), synthetic.write_meta(d), synthetic.write_iopath(d)
+        out = os.path.join(d, "td_timing.txt")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            uarch_timing.main([db, meta, iop, "-o", out])
+        with open(out) as f:
+            return f.read().splitlines(), buf.getvalue()
+
+    def test_pip_class_lines_follow_the_meta_index(self):
+        lines, log = self.run_main()
+        p = {l.split()[2]: l for l in lines if l.startswith("P ")}
+        self.assertEqual(len(p), len(synthetic.PIP_CLASS_IDX))
+        # sorted by index; <idx> <name> <nbuckets> then (breakpoint rmin rmax fmin fmax) per bucket + the unlimited row
+        self.assertEqual([l.split()[1] for l in lines if l.startswith("P ")],
+                         [str(i) for i in range(len(synthetic.PIP_CLASS_IDX))])
+        self.assertEqual(p["q_x0"], "P 0 q_x0 3 1 10 20 11 21 3 30 40 31 41 -1 30 40 31 41")
+        self.assertEqual(p["ZERO"], "P 1 ZERO 1 -1 0 0 0 0")
+        self.assertEqual(p["SPINE"], "P 2 SPINE 1 -1 6 8 10 12")           # vpbx_gclk + hspx_vpbx
+        self.assertEqual(p["SPINE_C"], "P 3 SPINE_C 1 -1 5 6 7 8")
+        self.assertEqual(p["FFD_F"], "P 4 FFD_F 1 -1 100 110 101 111")
+        self.assertEqual(p["FFD_MI"], "P 5 FFD_MI 1 -1 200 210 201 211")
+        self.assertEqual(p["FFD_FX"], "P 6 FFD_FX 1 -1 300 310 301 311")
+        self.assertEqual(p["gclk:vpbx_gclk"], "P 7 gclk:vpbx_gclk 1 -1 5 6 7 8")
+        self.assertEqual(p["no_such_class"], "P 8 no_such_class 1 -1 0 0 0 0")
+        self.assertIn("no timing for pip class no_such_class (index 8)", log)
+
+    def test_iopath_lines_and_counts(self):
+        lines, log = self.run_main()
+        i = [l for l in lines if l.startswith("I ")]
+        self.assertIn("I PAD IOTYPE=LVCMOS33 do pad 40 41 42", i)
+        self.assertIn("I MSLICE MODE=LOGIC;SRMODE=ASYNC a f 10 11 12", i)
+        self.assertEqual(len(i), 3)                                   # 2 MSLICE + 1 merged PAD
+        self.assertIn("%d pip classes, 3 IOPATH entries" % len(synthetic.PIP_CLASS_IDX), log)
+        self.assertIn("0 SETUP/HOLD checks", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

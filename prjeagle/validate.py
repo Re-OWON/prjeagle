@@ -134,7 +134,7 @@ def predict(lib, r):
     return T.path_delay(hs), unknown, sums
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("db", help="chip database directory (timing/timinglib.json)")
     ap.add_argument("pnl")
@@ -143,7 +143,7 @@ def main():
     ap.add_argument("--timing", default=None)
     ap.add_argument("--dump", default=None)
     ap.add_argument("--nextpnr", default=None, help="delays.json: also score the single-value approximations")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     lib = T.load(a.db)
     out = []
 

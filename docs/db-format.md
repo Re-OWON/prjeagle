@@ -130,3 +130,17 @@ macro library = `DB_DIR/macros/<family>_macro.v`, the routing timing classes fro
 `DB_DIR/timing/timinglib.json`. It reads: `tilegrid.json` (`type`, `x`, `y`, instance names),
 `bits/*.json` (`data` terms `ARCVAL`, `WIRE`), and from `arch.txt` the pip groups, block table, port maps
 and pad table.
+
+## Tools that read the database
+
+All take the database directory as `DB` / `DB_DIR` and run as `python -m prjeagle.<module>`. The full list with use lines is the Modules table of the [README](../README.md#modules); by the files they read:
+
+| Files read | Modules |
+|---|---|
+| `tilegrid.json`, `bits/*.json` | `chipdb` (`coverage`), `unpack`, `unpack_fast`, `unpack_ref`, `pack`, `netlist`, `bitgen`, `sta.sdf` (tile grid) |
+| `arch.txt` | `routing`, `padtable`, `netlist`, `verilog`, `sta.sdf` |
+| `timing/timinglib.json` | `timing` (library), `delaymodel`, `uarch_timing` (with the chipdb meta's `pip_class_idx`), `validate`, `sta.sdf`, `sta.analyze` |
+| `macros/<family>_macro.v` | `verilog` (primitive and port names) |
+| no database file (bitstream, design or meta files only) | `bitfile`, `bitwrite`, `bels`, `drc`, `chipfacts`, `sta.compare` |
+
+`unpack` additionally keeps a derived cache outside the database directory (README, "Decode cache"); the database directory is read-only for every tool.

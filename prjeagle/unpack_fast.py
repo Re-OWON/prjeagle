@@ -4,8 +4,10 @@
 unpack.py calls main() here; unpack_ref.py is the original pure-Python implementation, kept for
 identity checks (unpack.py --reference runs it). What makes it fast:
   - db cache: tile list, per-tile-type TileType objects and every tile's (entry, frame-bit) positions are
-    built once and pickled next to the chip database (DB/_eg4_unpack_cache.pkl), keyed on the sha1 of all db
-    files + this file + chipdb.py; a stale or unreadable cache is rebuilt (atomic replace).
+    built once and pickled in the cache directory (never in the chip database directory): --cache-dir, else
+    $EG4_UNPACK_CACHE_DIR, else $XDG_CACHE_HOME/prjeagle, else ~/.cache/prjeagle; one file per database
+    (eg4_unpack_<hash of the db path>.pkl). Keyed on the sha1 of all db files + the decoder sources; a stale or
+    unreadable cache is rebuilt (atomic replace).
   - C-level gathers instead of per-bit Python: frames expanded once to one byte per bit, each tile's bits taken
     with operator.itemgetter; "every OR bit set" tested with int bit masks. (No numpy: gf's nix python has none.)
   - bit expressions compiled to Python lambdas (one per entry, built per used tile type) instead of RPN
@@ -30,11 +32,28 @@ from . import chipdb  # noqa: E402
 from . import unpack_ref as ref  # noqa: E402  (TileType, eval_rpn, parse_term, group_of, pll_bits, summarize, ...)
 
 CACHE_VERSION = 3
-CACHE_NAME = "_eg4_unpack_cache.pkl"
+CACHE_ENV = "EG4_UNPACK_CACHE_DIR"
 parse_term, group_of, eval_rpn = ref.parse_term, ref.group_of, ref.eval_rpn
 
 
 # ---------------------------------------------------------------- db cache
+def cache_dir(override=None):
+    """Directory of the decode cache: explicit override, else $EG4_UNPACK_CACHE_DIR, else
+    $XDG_CACHE_HOME/prjeagle, else ~/.cache/prjeagle. Never the chip database directory."""
+    d = override or os.environ.get(CACHE_ENV)
+    if d:
+        return d
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = xdg if xdg and os.path.isabs(xdg) else os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "prjeagle")
+
+
+def cache_path(dbdir, override=None):
+    """Cache file of dbdir: one file per database directory (a shared cache directory serves several databases)."""
+    tag = hashlib.sha1(os.path.realpath(dbdir).encode()).hexdigest()[:12]
+    return os.path.join(cache_dir(override), "eg4_unpack_%s.pkl" % tag)
+
+
 def _db_files(dbdir):
     fs = [os.path.join(dbdir, "tilegrid.json")]
     bdir = os.path.join(dbdir, "bits")
@@ -133,12 +152,12 @@ def _try_load(path, key):
     return None
 
 
-def load_static(dbdir):
-    """Cached Static for dbdir. The key covers the content of every db file and of the decoder sources, so a
+def load_static(dbdir, cache=None):
+    """Cached Static for dbdir (cache file under cache_dir(cache)). The key covers the content of every db file and of the decoder sources, so a
     stale cache is never used. Concurrent first use: one process builds under an flock, the others wait and
     load its result; the file is written to a temp name and renamed (readers never see a partial file).
-    Unwritable db dir: built in memory every time."""
-    path = os.path.join(dbdir, CACHE_NAME)
+    Unwritable cache dir: built in memory every time."""
+    path = cache_path(dbdir, cache)
     key = _cache_key(dbdir)
     st = _try_load(path, key)
     if st is not None:
@@ -146,6 +165,7 @@ def load_static(dbdir):
     lockf = None
     try:
         import fcntl
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         lockf = open(path + ".lock", "a")
         fcntl.flock(lockf, fcntl.LOCK_EX)
     except (OSError, ImportError):
@@ -505,6 +525,9 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0, help="stop after N used tiles (debug)")
     ap.add_argument("-j", "--jobs", type=int, default=_default_jobs(),
                     help="worker processes for the tile decode (default $EG4_UNPACK_JOBS, else min(8, cpus/2))")
+    ap.add_argument("--cache-dir", default=None,
+                    help="decode cache directory (default $EG4_UNPACK_CACHE_DIR, else $XDG_CACHE_HOME/prjeagle, "
+                         "else ~/.cache/prjeagle; never the chip database directory)")
     ap.add_argument("--reference", action="store_true", help="run the original pure-Python decoder")
     a = ap.parse_args(argv)
     if a.reference:
@@ -514,8 +537,10 @@ def main(argv=None):
             x = rest.pop(0)
             if x == "--reference":
                 continue
-            if x in ("-j", "--jobs"):
+            if x in ("-j", "--jobs", "--cache-dir"):
                 rest and rest.pop(0)
+                continue
+            if x.startswith("--cache-dir="):
                 continue
             if x.startswith("--jobs=") or (x.startswith("-j") and x[2:].isdigit()):
                 continue
@@ -531,7 +556,7 @@ def main(argv=None):
         if tm:
             print("[eg4_unpack_fast] %-8s %6.2f s" % (what, time.time() - t0), file=sys.stderr)
 
-    st = load_static(a.db)
+    st = load_static(a.db, a.cache_dir)
     phase("load")
     raw = open(a.frames, "rb").read()
     # one byte (0/1) per frame bit, MSB first like ref's getbit
