@@ -45,7 +45,7 @@ Header fields are 32-bit words (4 payload bytes), written in this order, each wi
 | Field | Op | Meaning |
 |---|---|---|
 | `idcode` | `f0` | device id. Known values: `00014C35` (EG4X20 / EG4X15, BG256), `0A014C35` (EG4S20, BG256), `08014C35` (EG4A20, BG256) |
-| `cfg1` | `c2` | configuration options. Bit 12 = "persist" (config pins stay in user mode after configuration; needed by the multiboot trigger). Other bits: meaning unknown; `69010500` with bit 12 masked in every stream we know |
+| `cfg1` | `c2` | configuration options. Bit 12 = "persist" (config pins stay in user mode after configuration; needed by the multiboot trigger), see "cfg1 persist bit". Other bits: meaning unknown; `69010500` with bit 12 masked in every stream we know |
 | `cfg2` | `c3` | configuration options. Bits 23..26 = PLL enable, bit 23 + k enables the PLL with block id k (set exactly when the stream has a type 1 memory block with id k). Bit 0 = multiboot enable (set exactly when the design instantiates the multiboot primitive; without it the chip ignores the reboot pin). Other bits: `d0304bb0` with bits 23..26 and 0 masked in every stream we know, meaning unknown |
 | `frames` | `c7` | high 16 bits = number of frames in the main write, low 16 bits = bytes per frame. Here 1259 and 488 (3904 bits) |
 | `mem_frame` | `c8` | bytes per memory block, here 1152 (9216 bits) |
@@ -177,9 +177,28 @@ common "CRC-16/BUYPASS" parameters). Check value: for the bytes `31 32 .. 39` th
 
 After `f7` the stream has a run of `FF` bytes (32) and then a run of `00` bytes. The zero count
 is 1162 x (4 - number of PLL blocks written), 1162 being the size of one `ed` block with its CRC
-and pad: 4648 with no PLL block, 2324 with two (151 vendor streams: 150 TD 4.6 / 5.0.3 builds and one read from a product's flash; streams
-with one or three PLL blocks were not seen, so the rule is unconfirmed for them). The tail has no
+and pad: 4648 with no PLL block, 3486 with one, 2324 with two, 1162 with three (0 with four, not seen). Checked on
+every vendor stream we know: 663 TD 5.0.3 BG256 builds (89 with no PLL block, 555 with one, 18 with two, 1 with three:
+ids 0, 1 and 3; no zero byte more or less in any), the earlier 150 TD 4.6 / 5.0.3 builds (0 and 2 blocks) and one
+stream read from a product's flash (2 blocks). The count is the number of type 1 `ed` blocks, whatever their ids. The tail has no
 known function. A loader that reads the stream from flash may need it as padding; unknown.
+
+## cfg1 persist bit
+
+Bit 12 of `cfg1` (`69010500` -> `69011500`) is set by one vendor bitgen option, `persist_bit:1` ("the SPI pins stay
+configuration pins in user mode"); the design (netlist, pads, primitives) has no part in it. Evidence (vendor tool
+runs, the same routed design written with different options): `-g persist_bit:1` alone gives `69011500`; against
+the run without options 3 bytes differ (the cfg1 byte `05` -> `15` and its CRC16), nothing else. The tool reads only
+the first `-g` option: `-g ucode:.. -g persist_bit:1` writes `69010500` (the persist option is ignored), and 22 calls
+on another design that gave `ucode` first and then one of mclk frequency / divider, osc divider, cascade / jtag mode,
+done phase, done pin override, multiboot enable or persist all wrote streams byte-identical to the run without
+options, so they say nothing about those options. The persist option as the first option with a second one in the
+same quoted string (`"persist_bit:1 mult_boot_en:1"`) also gives `69011500`. `cfg2` bit 0 (multiboot enable) is the
+separate bit that follows the design's multiboot primitive (see the `cfg2` row); a stream that must reload by the
+multiboot trigger needs both the primitive and the persist bit.
+
+The bitstream generator takes the bit from the environment variable `EG4_PERSIST`: `1` sets it, `0` clears it, unset
+leaves the params file's `cfg1` (generated default: clear). Nothing else in the stream changes with it.
 
 ## Generated defaults
 
@@ -191,7 +210,7 @@ field for the header words.
 |---|---|---|
 | lead-in | generated | 32 x `FF` |
 | `idcode` | generated | `00014C35` (EG4X20 BG256); other devices: params file |
-| `cfg1` | generated | `69010500` (persist off) |
+| `cfg1` | generated | `69010500` (persist off); bit 12 on with the bitstream generator's persist option |
 | `cfg2` | generated | `d0304bb0`, plus the PLL enable bits and the multiboot bit from the design |
 | `frames` | generated | `04eb01e8` (1259 frames, 488 bytes) |
 | `mem_frame` | generated | `00000480` (1152 bytes) |

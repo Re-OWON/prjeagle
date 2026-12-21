@@ -26,6 +26,8 @@ Usage:
   bitgen.py ROUTED.json META.json DB_DIR PARAMS.json PRELOAD.json OUT_DIR [--pads PADS.json]
   PARAMS.json: header words / lead-in / tail (bitwrite.py extract form); fields it leaves out and "-" = generated.
   PRELOAD.json: the pre-load frame writes (bitwrite.py extract form); "-" = generated (EG4X20 BG256 only).
+  Environment: EG4_USERCODE = hex usercode word; EG4_PERSIST = 1 / 0 sets / clears cfg1 bit 12 (persist, the vendor
+  tool's persist_bit:1); unset keeps the PARAMS value (default clear).
   --pads: pads.json ({ball: pad-table row}): every used pad must be a row with the cell's MODE and
   electrical keys (one source, stale pin file refused); its SRMODE (ASYNC or "-") is the pad's IOL SRMODE term.
 
@@ -899,6 +901,8 @@ def main():
             os.remove(os.path.join(bram, f_))
     if os.environ.get("EG4_USERCODE"):                         # usercode option (default: the params file's, else 0)
         P["header"] = [[k, "%08x" % int(os.environ["EG4_USERCODE"], 16) if k == "usercode" else v] for k, v in P["header"]]
+    if os.environ.get("EG4_PERSIST") in ("0", "1"):             # persist option: cfg1 bit 12 (default: the params file's, else clear)
+        P["header"] = bitwrite.set_persist(P["header"], os.environ["EG4_PERSIST"] == "1")
     # PLL settings live in type-1 memory blocks (one per used PLL, id = PLL number), as TD writes them
     for bid, data in sorted(INIT_BLOCKS.items()):              # block RAM contents: type-0 blocks first
         open(os.path.join(bram, "t0_id%03d.bin" % bid), "wb").write(data)

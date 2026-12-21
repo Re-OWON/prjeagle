@@ -43,6 +43,7 @@ DEFAULT_HEADER = [
 ]
 ED_BYTES = 4 + A.MEM_BYTES + 2 + 4         # one ed block with CRC and pad: 1162
 N_PLL = 4
+CFG1_PERSIST = 1 << 12                     # cfg1 bit 12: config pins stay config pins in user mode (docs/bitstream-format.md)
 
 # Pre-load of the EG4X20 in the BG256 package: (f3 frame address, set bits of each frame written there).
 # Bit p = file bit p of the frame (byte p // 8, MSB first). Purpose unknown (docs/bitstream-format.md "Pre-load").
@@ -85,6 +86,16 @@ def default_preload(idcode=IDCODE_EG4X20):
 def tail_zeros(n_pll):
     """Zero tail length: one ed block size per PLL block not written (fits every stream we know)."""
     return ED_BYTES * (N_PLL - n_pll)
+
+
+def set_persist(header, persist):
+    """header ([key, hex] pairs) with cfg1 bit 12 set (persist True) or cleared (False); None leaves the header as it is.
+    The vendor tool sets the bit exactly when asked for it (bitgen option persist_bit:1), the design plays no part."""
+    if persist is None:
+        return header
+    def cfg1(v):
+        return "%08x" % ((int(v, 16) & ~CFG1_PERSIST) | (CFG1_PERSIST if persist else 0))
+    return [[k, cfg1(v) if k == "cfg1" else v] for k, v in header]
 
 
 def full_header(header=()):
