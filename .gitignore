@@ -1,0 +1,9 @@
+# No vendor-derived data in this repository (see scripts/check-no-vendor.sh)
+*.bba
+*.bin
+*decrypted*
+eagle_macro.v
+td503/
+TD_5.0.3*
+*_NL/
+*.upp
