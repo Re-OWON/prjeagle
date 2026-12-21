@@ -8,7 +8,9 @@ by the himbaechel uarch of nextpnr-eg4 (a fork of nextpnr).
 
 ## Status
 
-Skeleton; the tools move in next.
+Chip database: format spec `docs/db-format.md` (format_version 1) and the importer
+`python -m prjeagle.importer <TD dir> <out db dir>`, which builds it from a local TD 5.0.3 install.
+The bitstream tools move in next.
 
 ## Chip database
 
