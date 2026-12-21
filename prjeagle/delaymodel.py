@@ -32,23 +32,20 @@ def src_kind(c):
     return c.split(":")[-1].split("_")[0]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("db", help="chip database directory (timing/timinglib.json)")
-    ap.add_argument("--fit", nargs=2, default=None)
-    ap.add_argument("-o", "--out", required=True)
-    a = ap.parse_args()
-    lib = T.load(a.db)
+def delay_table(db, fit=None):
+    """Delay table (the content of delays.json) of the chip database DB (directory holding timing/timinglib.json).
+    FIT = (design.pnl, design.sdf) adds the weighted fanout fit and the estimateDelay fit (see the module doc)."""
+    lib = T.load(db)
     out = {"corner": "TD 5.0.3 TimingLib, 1.10 V / 85 C, TT; slow = TimingLib max, fast = min (= max x base derate)",
            "units": "ps", "source": "timing/timinglib.json of the chip database"}
 
     weights = collections.Counter()
     est = None
-    if a.fit:
+    if fit:
         from . import validate as V
         import numpy as np
-        loc, nets = V.read_pnl(a.fit[0])
-        ctype, port, iop, chk = V.read_sdf(a.fit[1])
+        loc, nets = V.read_pnl(fit[0])
+        ctype, port, iop, chk = V.read_sdf(fit[1])
         pts = []
         for r in V.sinks(lib, loc, nets, port):
             if r["sdf"] is None:
@@ -68,7 +65,7 @@ def main():
         e = A @ x - y
         est = {"model": "delay = base + per_dx * |dx| + per_dy * |dy| (driver tile to sink tile, SDF PORT max, ps)",
                "base": round(float(x[0]), 1), "per_dx": round(float(x[1]), 2), "per_dy": round(float(x[2]), 2),
-               "fit_rms": round(float(np.sqrt((e ** 2).mean())), 1), "points": len(pts), "design": a.fit[0]}
+               "fit_rms": round(float(np.sqrt((e ** 2).mean())), 1), "points": len(pts), "design": fit[0]}
         tot = sum(v for (c, fo), v in weights.items())
         fod = collections.Counter()
         for (c, fo), v in weights.items():
@@ -187,10 +184,21 @@ def main():
     out["cells"] = C
     if est:
         out["estimate_delay"] = est
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("db", help="chip database directory (timing/timinglib.json)")
+    ap.add_argument("--fit", nargs=2, default=None)
+    ap.add_argument("-o", "--out", required=True)
+    a = ap.parse_args()
+    out = delay_table(a.db, a.fit)
     json.dump(out, open(a.out, "w"), indent=1)
-    print("wrote %s: %d pip classes, %d clock-tree hops%s" % (a.out, len(pc), len(out["clock_tree"]),
+    est = out.get("estimate_delay")
+    print("wrote %s: %d pip classes, %d clock-tree hops%s" % (a.out, len(out["pip_classes"]), len(out["clock_tree"]),
           "; estimate %s" % est if est else ""))
-    if lin_slope:
+    if out["src_slope_ps_per_fanout"]:
         print("src slopes (ps per used downhill pip):", out["src_slope_ps_per_fanout"])
 
 
