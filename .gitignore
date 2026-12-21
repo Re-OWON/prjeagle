@@ -8,3 +8,4 @@ TD_5.0.3*
 *_NL/
 *.upp
 __pycache__/
+*preload*.json

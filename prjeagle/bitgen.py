@@ -19,10 +19,13 @@ and writes tile terms in the format of unpack.py (decoded.json):
                     (the pad table of the --pads file); a used pad lacking IOTYPE or
                     PULLMODE (DRIVE on OUT / BI) is refused; MODE / TSMUX from iob_templates.json; SRMODE from --pads
   global            config tile CFG.DONE_PERSISTN / INIT_PERSISTN (TD writes them in every design)
-then pack.encode -> frames.bin and bitwrite.write -> fpga.bin (header/pre-load from a TD-built small design).
+then pack.encode -> frames.bin and bitwrite.write -> fpga.bin (header words, pre-load and tail generated from the
+documented fields in bitwrite.py; PARAMS / PRELOAD files override them).
 
 Usage:
   bitgen.py ROUTED.json META.json DB_DIR PARAMS.json PRELOAD.json OUT_DIR [--pads PADS.json]
+  PARAMS.json: header words / lead-in / tail (bitwrite.py extract form); fields it leaves out and "-" = generated.
+  PRELOAD.json: the pre-load frame writes (bitwrite.py extract form); "-" = generated (EG4X20 BG256 only).
   --pads: pads.json ({ball: pad-table row}): every used pad must be a row with the cell's MODE and
   electrical keys (one source, stale pin file refused); its SRMODE (ASYNC or "-") is the pad's IOL SRMODE term.
 
@@ -879,7 +882,9 @@ def main():
     print("config bits set: %d" % len(bits))
     bram = os.path.join(out, "bram")
     os.makedirs(bram, exist_ok=True)
-    P = json.load(open(params_f))
+    P = {} if params_f == "-" else json.load(open(params_f))
+    P["header"] = bitwrite.full_header(P.get("header", ()))   # given words, the rest generated
+    P.setdefault("mem_blocks", [])
     # PLL blocks come only from this design (the reference's pll blocks and an older run's t1 files in a
     # reused run dir configured PLLs the design does not place)
     P["mem_blocks"] = [m for m in P["mem_blocks"] if m[2] != "pll"]
@@ -892,7 +897,7 @@ def main():
     for f_ in os.listdir(bram):
         if f_.startswith("t0_id"):
             os.remove(os.path.join(bram, f_))
-    if os.environ.get("EG4_USERCODE"):                         # usercode option (default: the params file's)
+    if os.environ.get("EG4_USERCODE"):                         # usercode option (default: the params file's, else 0)
         P["header"] = [[k, "%08x" % int(os.environ["EG4_USERCODE"], 16) if k == "usercode" else v] for k, v in P["header"]]
     # PLL settings live in type-1 memory blocks (one per used PLL, id = PLL number), as TD writes them
     for bid, data in sorted(INIT_BLOCKS.items()):              # block RAM contents: type-0 blocks first
@@ -921,6 +926,7 @@ def main():
     has_mboot = any(c["type"] == "EG_LOGIC_MBOOT" for m in mods for c in m["cells"].values())
     if os.environ.get("EG4_NOMBOOTEN") != "1":
         P["header"] = [[k, "%08x" % ((int(v, 16) & ~1) | int(has_mboot)) if k == "cfg2" else v] for k, v in P["header"]]
+    P = bitwrite.complete_params(P)                            # lead-in and tail (tail after the PLL blocks are known)
     pf = os.path.join(out, "bitstream_params.json")
     json.dump(P, open(pf, "w"), indent=1)
     drc_gate(routed, out, db_dir, P, drc_p)

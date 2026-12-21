@@ -28,6 +28,20 @@ TD files, no `.bba` or `.bin` files, no vendor macro libraries.
 `scripts/check-no-vendor.sh` checks a commit range (or the staged changes)
 for such files and is meant to run as a pre-push hook.
 
+## Bitstream header and pre-load
+
+The bitstream writer generates the container fields (header words, the pre-load frame writes
+of the EG4X20 BG256, lead-in and tail) from the fields documented in
+[docs/bitstream-format.md](docs/bitstream-format.md) ("Generated defaults"); no vendor file is
+needed. For another package or to reproduce a specific vendor stream's header (e.g. its
+usercode), make a params / pre-load file from your own TD install: build a design for that device
+with TD, then
+
+    python -m prjeagle.bitwrite extract design.bin params.json preload.json
+
+and pass the files to the bitstream generator in place of `-`. Keep them out of the repository
+(`.gitignore` covers `*preload*.json`).
+
 ## License
 
 ISC, see `LICENSE`.

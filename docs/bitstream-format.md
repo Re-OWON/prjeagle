@@ -16,7 +16,7 @@ All multi-byte integers are big endian. Bit numbering inside a byte is MSB first
     CC 55 AA 33       preamble
     header commands   f0 c2 c3 c7 c8 c1 ca c4, in this order
     f5                command, payload 00 00 (function unknown)
-    pre-load          14 x ( f1, f3 address, ec 1..2 frames, 15 x 00 )
+    pre-load          n x ( f1, f3 address, ec 1..2 frames, 15 x 00 ), n = 14 for the EG4X20 BG256
     f1                command, payload 00 00 (see "f1")
     ec                the main frame write: 1259 frames, 15 x 00 after the block
     ed ...            memory blocks (BRAM init, PLL settings), in (type, id) order
@@ -45,13 +45,13 @@ Header fields are 32-bit words (4 payload bytes), written in this order, each wi
 | Field | Op | Meaning |
 |---|---|---|
 | `idcode` | `f0` | device id. Known values: `00014C35` (EG4X20 / EG4X15, BG256), `0A014C35` (EG4S20, BG256), `08014C35` (EG4A20, BG256) |
-| `cfg1` | `c2` | configuration options. Bit 12 = "persist" (config pins stay in user mode after configuration; needed by the multiboot trigger). Other bits: unknown |
-| `cfg2` | `c3` | configuration options. Bits 23..26 = PLL enable, bit 23 + k enables the PLL with block id k (set exactly when the stream has a type 1 memory block with id k). Bit 0 = multiboot enable (set exactly when the design instantiates the multiboot primitive; without it the chip ignores the reboot pin). Other bits: constant per device in every stream we know, meaning unknown |
+| `cfg1` | `c2` | configuration options. Bit 12 = "persist" (config pins stay in user mode after configuration; needed by the multiboot trigger). Other bits: meaning unknown; `69010500` with bit 12 masked in every stream we know |
+| `cfg2` | `c3` | configuration options. Bits 23..26 = PLL enable, bit 23 + k enables the PLL with block id k (set exactly when the stream has a type 1 memory block with id k). Bit 0 = multiboot enable (set exactly when the design instantiates the multiboot primitive; without it the chip ignores the reboot pin). Other bits: `d0304bb0` with bits 23..26 and 0 masked in every stream we know, meaning unknown |
 | `frames` | `c7` | high 16 bits = number of frames in the main write, low 16 bits = bytes per frame. Here 1259 and 488 (3904 bits) |
 | `mem_frame` | `c8` | bytes per memory block, here 1152 (9216 bits) |
-| `usercode` | `c1` | a design id word. No function in configuration found; TD writes a different value per design, the meaning is otherwise unknown |
-| `cfg_ca` | `ca` | unknown. Written as a constant by every stream we know; changing it showed no effect |
-| `cfg_c4` | `c4` | unknown, constant per device |
+| `usercode` | `c1` | a design id word. No function in configuration found; TD writes a different value per design (of the form `00aabbaa` in TD 5.0.3, `00000000` in TD 4.6), the meaning is otherwise unknown |
+| `cfg_ca` | `ca` | unknown. `00000000` in every TD 4.6 and TD 5.0.3 build we know; `03f00000` in a vendor-built stream read from a product's flash; changing it showed no effect |
+| `cfg_c4` | `c4` | unknown, `00000038` in every stream we know |
 
 ### f5, f1, f3, f7
 
@@ -102,11 +102,38 @@ the layout above is the one in use.
 
 ### Pre-load
 
-Before the main write, a stream carries 14 frame writes, each `f1`, an `f3` address, an `ec` block of
-one or two frames, and 15 zero bytes. They are identical in every stream of a device; their
-purpose is unknown (they write to the same address range as the main write, which then
-overwrites them in the parser's model). The writer takes them from a data file recorded from a
-vendor-built stream; they are not reproduced here.
+Before the main write, a stream carries a fixed sequence of frame writes, each `f1`, an `f3`
+address, an `ec` block of one or two frames, and 15 zero bytes. Their purpose is unknown (they
+write to the same address range as the main write, which then overwrites them in the parser's
+model). The sequence depends on the device / package and the vendor tool version, not on the
+design: 146 TD 5.0.3 builds of the EG4X20 in the BG256 package carry the same 14 writes (as does a
+vendor-built stream read from a product's flash); TD 4.6 writes 8, and other packages (BGA256A
+with idcode `08014C35`: 25, QFN88 with `0C014C35`: 2) write other sequences.
+
+The 14 writes for the EG4X20 BG256 (TD 5.0.3), in stream order. "Set bits" are the frame's
+file bits (see "Frame bit order"), every other bit of the 488-byte frame is 0; a write of two
+frames lists the bits of each frame separated by `|`.
+
+| # | Address | Set bits |
+|---|---|---|
+| 0 | 1262 | 751 946 1083 1329 1362 1407 1440 1491 1524 1602 |
+| 1 | 959 | 13 |
+| 2 | 928 | 11 \| 37 |
+| 3 | 835 | 11 \| 37 |
+| 4 | 526 | 37 |
+| 5 | 6 | 1083 1407 |
+| 6 | 1263 | 937 1338 1431 1500 1593 \| 751 760 946 1083 1092 1329 1353 1362 1407 1416 1440 1491 1515 1524 1602 |
+| 7 | 960 | 3 |
+| 8 | 930 | 16 |
+| 9 | 928 | 11 15 |
+| 10 | 837 | 16 |
+| 11 | 835 | 11 15 |
+| 12 | 527 | 15 |
+| 13 | 6 | 1083 1092 1407 1416 |
+
+In the database these bits fall into routing tiles at the chip edge (x = 40 and y = 71) and the
+left / right IO tiles; one (write 4) is at a position no database entry names. Writes 6..13 revisit
+the addresses of writes 0..5 (some one or two frames later); why is unknown.
 
 ## Memory blocks (`ed`)
 
@@ -149,13 +176,40 @@ common "CRC-16/BUYPASS" parameters). Check value: for the bytes `31 32 .. 39` th
 ## Tail
 
 After `f7` the stream has a run of `FF` bytes (32) and then a run of `00` bytes. The zero count
-differs between builds (in a sample of vendor builds the counts are multiples of 1162, the size of
-one `ed` block with its CRC and pad) and has no known function. A loader that
-reads the stream from flash may need the tail as padding; unknown.
+is 1162 x (4 - number of PLL blocks written), 1162 being the size of one `ed` block with its CRC
+and pad: 4648 with no PLL block, 2324 with two (151 vendor streams: 150 TD 4.6 / 5.0.3 builds and one read from a product's flash; streams
+with one or three PLL blocks were not seen, so the rule is unconfirmed for them). The tail has no
+known function. A loader that reads the stream from flash may need it as padding; unknown.
+
+## Generated defaults
+
+The writer generates every container field that does not depend on a vendor tool run. A params
+file (header words, lead-in, tail; the `extract` form) or a pre-load file overrides them, field by
+field for the header words.
+
+| Field | Source | Generated value |
+|---|---|---|
+| lead-in | generated | 32 x `FF` |
+| `idcode` | generated | `00014C35` (EG4X20 BG256); other devices: params file |
+| `cfg1` | generated | `69010500` (persist off) |
+| `cfg2` | generated | `d0304bb0`, plus the PLL enable bits and the multiboot bit from the design |
+| `frames` | generated | `04eb01e8` (1259 frames, 488 bytes) |
+| `mem_frame` | generated | `00000480` (1152 bytes) |
+| `usercode` | user choice | `00000000`; params file or the bitstream generator's usercode option |
+| `cfg_ca` | generated | `00000000` (the TD value); the other known value only from a params file |
+| `cfg_c4` | generated | `00000038` |
+| `f5`, `f1`, `f7`, `f3` | generated | structure, see above |
+| pre-load | generated for EG4X20 BG256 | the table in "Pre-load"; other packages or tool versions: pre-load file |
+| memory blocks | from the design | block RAM contents and PLL settings |
+| tail | generated | 32 x `FF`, then 1162 x (4 - PLL blocks) x `00` |
+
+To record a params / pre-load file for a device or package without a generated pre-load, build a
+design for it with the vendor tool and run `python -m prjeagle.bitwrite extract <raw stream>
+params.json preload.json`. Such files come from a vendor tool run and stay out of this repository.
 
 ## Tools
 
 | Tool | Does |
 |---|---|
 | parser | walks the stream (pad / command / `ec` / `ed` items), checks every CRC, `--dump DIR` writes `frames.bin` (1259 x 488 bytes in address order) and `bram/t<type>_id<NNN>.bin` |
-| writer | `extract` records header, pre-load and block kinds from a stream; `write` rebuilds a stream from `frames.bin`, `bram/` and those records (byte-identical for unmodified input) |
+| writer | `extract` records header, pre-load and block kinds from a stream; `write` rebuilds a stream from `frames.bin`, `bram/` and those records (byte-identical for unmodified input), or with `-` for a record from the generated defaults |
