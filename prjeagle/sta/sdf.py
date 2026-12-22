@@ -128,7 +128,9 @@ def relkey(pin, sig):
     if base == "ce":
         return "CEMUX=" + d.get("CEMUX", "")
     if base == "fci":
-        # learned MSLICE RIPPLE: REG0 used -> 260 / -14, REG1 only -> 471 / -245 (the uarch relkey has the same key)
+        # learned MSLICE RIPPLE: REG0 only -> 260 / -14, REG1 only -> 471 / -245; both registers: TD's SDF lists both arcs
+        # (fci -> FF0 260 / -14 and fci -> FF1 471 / -245) under one name, learn keeps the worst (471 / -14). This key only
+        # groups the fallback and does not tell REG0 only from both registers (the uarch relkey has the same key)
         return "REG0=%d" % ("REG0_SD" in d)
     return ""
 
