@@ -4,7 +4,8 @@ the routing that is actually in the bitstream, instance/pin names of the netlist
 
 Subcommands (python -m prjeagle.sta.sdf --db DB_DIR <cmd> ...):
   learn  TD.sdf TD.pnl TDROUTE.v NETLIST.v TILES/decoded.json -o IOP.json [--merge] [--checks CHECKS.json]
-         cell IOPATH table: (cell type, configuration, in pin, out pin) -> TD's value, learned from a TD SDF
+         cell IOPATH table: (cell type, configuration, in pin, out pin) -> TD's value, learned from a TD SDF; a key that
+         gets several values (also against the table of --merge) keeps the worst: largest max, see worst_triple
          (IOP.json / CHECKS.json are derived from vendor output: keep them out of a public repository)
   write  TILES/decoded.json NETLIST.v --iop IOP.json -o OUT.sdf [--checks CHECKS.json] [--report OUT.txt]
          PORT = routing delay per input pin (prjeagle.timing: pip class, _md, fanout bucket, rise/fall sums),
@@ -505,6 +506,13 @@ def td_to_ours(cells, pnl, tdroute, netlist, names=False):
 
 
 # ------------------------------------------------------------------------------------------------- commands
+def worst_triple(values):
+    """The one triple a table keeps when a key got several: the largest max column (ties: larger typ, then min), one real
+    triple, min and typ stay the ones of the same entry. SETUP and IOPATH: the slowest; HOLD: the largest hold value,
+    the one that asks for the most data delay. Independent of the order the values come in (same ordering as gen_worst)."""
+    return max(values, key=lambda v: (v[2], v[1], v[0]))
+
+
 def cmd_learn(a):
     _, _, nl = load_decode(a.decoded)
     td = td_to_ours(read_sdf(a.sdf), a.pnl, a.tdroute, a.netlist)
@@ -514,7 +522,7 @@ def cmd_learn(a):
     tab = json.load(open(a.o)) if a.merge and os.path.exists(a.o) else {}
     vals = collections.defaultdict(collections.Counter)
     for k, v in tab.items():
-        vals[k][tuple(v)] += 1000000
+        vals[k][tuple(v)] += 1   # an old table entry is one more value of its key, the worst one is kept
     n = 0
     for cn, c in nl.cells.items():
         if cn not in td:
@@ -523,14 +531,14 @@ def cmd_learn(a):
             vals[iop_key(with_vccio(c, vccio.get(cn)), i, o)][v] += 1
             n += 1
     conf = {k: c for k, c in vals.items() if len(c) > 1}
-    out = {k: list(c.most_common(1)[0][0]) for k, c in vals.items()}
+    out = {k: list(worst_triple(c)) for k, c in vals.items()}
     json.dump(out, open(a.o, "w"), indent=0, sort_keys=True)
     if a.checks:
         # TD's SETUP / HOLD checks per (type, configuration, data pin, clock edge)
         ck = load_checks(a.checks) if a.merge and os.path.exists(a.checks) else {}
         cv = collections.defaultdict(collections.Counter)
         for k, v in ck.items():
-            cv[k][tuple(v)] += 1000000
+            cv[k][tuple(v)] += 1
         sdf = open(a.sdf).read()
         chk = {}
         for m in re.finditer(r'\(CELL\s*\(CELLTYPE "(\w+)"\)\s*\(INSTANCE (\S+?)\)(.*?)\n  \)', sdf, re.S):
@@ -547,12 +555,15 @@ def cmd_learn(a):
             for kind, pin, edge, clk, v in chk.get(inst, []):
                 cv["%s\t%s\t%s\t%s\t%s %s" % (c["type"], signature_checks(with_vccio(c, vccio.get(o))), kind, pin, edge, clk)][
                     tuple(int(x) for x in v.split(":"))] += 1
-        cout = {k: list(c.most_common(1)[0][0]) for k, c in cv.items()}
+        cout = {k: list(worst_triple(c)) for k, c in cv.items()}
         json.dump(cout, open(a.checks, "w"), indent=0, sort_keys=True)
-        print("checks: %d keys (%d with more than one value)" % (len(cout), sum(1 for c in cv.values() if len(c) > 1)))
-    print("learned %d IOPATH entries -> %d keys (%d with more than one value)" % (n, len(out), len(conf)))
+        cconf = {k: c for k, c in cv.items() if len(c) > 1}
+        print("checks: %d keys (%d with more than one value, the worst kept)" % (len(cout), len(cconf)))
+        for k, c in list(cconf.items())[:20]:
+            print("  conflict", k, "kept", cout[k], "of", sorted(c))
+    print("learned %d IOPATH entries -> %d keys (%d with more than one value, the worst kept)" % (n, len(out), len(conf)))
     for k, c in list(conf.items())[:20]:
-        print("  conflict", k, c.most_common(4))
+        print("  conflict", k, "kept", out[k], "of", sorted(c))
 
 
 def check_worst(checks):
