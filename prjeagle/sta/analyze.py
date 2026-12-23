@@ -21,7 +21,7 @@ import re
 import sys
 import types
 
-from .sdf import use_db as dec_sdf_use_db
+from .sdf import pad_delay, use_db as dec_sdf_use_db
 
 
 def isnet(e):
@@ -241,7 +241,7 @@ def main():
         if '.DFFMODE("LATCH")' in prm:   # latch-mode slice (latch mode): classified in the hold pass
             LATCH.add(name)
         if ty == "EG_PHY_PAD":
-            PRM[name] = dict(re.findall(r'\.(\w+)\("([^"]*)"\)', prm))
+            PRM[name] = {k: s or d for k, s, d in re.findall(r'\.(\w+)\((?:"([^"]*)"|(\d+))\)', prm)}
         if re.search(r'\.CLKMUX\("INV"\)', prm):
             NEG.add(name)          # falling-edge registers; latches too (TD: latch = register on its CLKMUX edge)
     loads = collections.defaultdict(list)
@@ -271,6 +271,10 @@ def main():
             hold[(inst, p)] = (clk, int(v.split(":")[2]))
         for p, v in re.findall(r"\(PORT (\S+) \(([-\d:]+)\)\)", body):
             portmin[(inst, p)] = int(v.split(":")[0])
+
+    # pads with a delay element: the ball check of the input register from the SDF (sta.sdf write: exact configuration only)
+    delay_pads = {n for n, p in PRM.items() if pad_delay({"type": "PAD", "params": p})}
+    ballchk = {n: (setup.pop((n, "ipad"), None), hold.pop((n, "ipad"), None)) for n in delay_pads}
 
     # pad IO registers. TD's SDF has only their clock-pin PORT (ipclk / osclk; netlist pin clk) and the clock ->
     # output IOPATH (ipclk -> diq = iol clk2q, osclk -> opad = ODDR clk2q + output buffer), no SETUP / HOLD: the checks come
@@ -410,17 +414,18 @@ def main():
             if pr.get("IN_DFFMODE") == "FF" and clknet(n, "ipclk") and (n, "ipclk") not in IOREG_VOID:
                 # ball -> IDDR / input register: the input buffer arc of a plain IN pad of the same IOTYPE (TD speed
                 # model tarc_IBI_<IOTYPE> ipad:di); HYPOTHESIS: no extra IOL arc in front of the idff
-                # (input delay element off: no IDLY parameter decoded)
+                # (input delay element off; with one: ballchk below)
                 # standard by the bank voltage, not the decoded IOTYPE: LVCMOS18 / 4 also decodes from LVCMOS33
                 # (bit alias; TD-built test design: LVCMOS33 pads decode LVCMOS18, TD SETUP ipad 1054 = IBI_LVCMOS33 1224 - 170)
                 key = "iol:tarc_IBI_LVCMOS%s:INPUTPIN:ipad:di" % padvccio(n).replace(".", "")
-                # HYPOTHESIS: input delay parameters decode as IDLY* / INDEL* (names unseen)
-                if key not in LIB or any(k.startswith("IDLY") or k.startswith("INDEL") for k in pr) or \
-                        pr.get("IDDRMODE", "DDRX1") != "DDRX1":
-                    print("IO VOID: %s (%s) input register: no %s / delay element set / IDDRMODE %s unseen"
-                          % (n, ball, key, pr.get("IDDRMODE")))
+                if key not in LIB or n in delay_pads and None in ballchk[n] or pr.get("IDDRMODE", "DDRX1") != "DDRX1":
+                    print("IO VOID: %s (%s) input register: no %s / delay element without a learned SETUP and HOLD of its "
+                          "configuration / IDDRMODE %s unseen" % (n, ball, key, pr.get("IDDRMODE")))
                     continue
                 d, su, hd = libv(key), max(libv(IDFF_SU)), max(libv(IDFF_HD))
+                if n in delay_pads:
+                    # TD's check at the ball holds buffer + delay taps: SETUP = slowest path + su, HOLD = hd - fastest path
+                    d = (hd - ballchk[n][1][1], ballchk[n][0][1] - su)
                 pad_rows.append(("IN", ball, "%s.idff (input register)" % n, max(d), clknet(n, "ipclk"), clkarr(n, "ipclk"), su))
                 # IDDRMODE DDRX1 captures at both clock edges (TD-built test design: TD checks ipad at the rise and
                 # at the fall = half a period later, same window; TD's per-edge clock-pad columns lie inside our min:max)

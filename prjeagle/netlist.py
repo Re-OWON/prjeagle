@@ -43,6 +43,20 @@ PIBCLK_RE = re.compile(r"^PROPERTY\(PIBTEST\.CLKS(\d)MUX,(\w+)\)$")
 # block control pin -> its own mux param when the name does not follow PIN.upper() + "MUX"
 PIN_MUX = {"rst": ("INRSTMUX", "OUTRSTMUX"), "ce": ("INCEMUX", "OUTCEMUX")}
 MEM_RE = re.compile(r"^(MEMORY|SELECTOR)\((\w+),(\w+),(\d+)\)$")
+
+
+def pad_delay_params(par, mem):
+    """INDEL / OUTDEL of a pad as decoded parameters (inverse of prjeagle.bitgen delay_terms). par, mem = PROPERTY and MEMORY
+    values of the IOL site. The field bits hold value - 1, so a FIXDEL mux without field bits is value 1. The OUTDELMUX bit
+    exists only behind an output register: on a plain output the OUTDEL bits alone say FIXDEL.
+    Not decodable: OUTDEL 1 on a plain output sets no bit at all and reads like a pad without a delay (TD times it 69 ps slower)."""
+    out = {}
+    for k in ("INDEL", "OUTDEL"):
+        if par.get(k + "MUX") == "FIXDEL" or mem.get(k):
+            out[k] = str(mem.get(k, 0) + 1)
+    if mem.get("OUTDEL") and not (par.get("DO_DFFMODE") or par.get("ODDRMODE")):
+        out["OUTDELMUX"] = "FIXDEL"
+    return out
 ROUTING_TYPES = ("plb", "pib")
 # dedicated pad -> PLL reference input (PIO2PLL_n). TD reference builds (128 builds, every gclk /
 # gpll pad x every PLL site; all 40 (site, n) consistent): PIO2PLL_0..3 tap the
@@ -612,8 +626,9 @@ class Netlist:
             if "MODE" not in props.get(site, {}):
                 continue
             cell = "pad_%s_%d" % (n, s)
+            mem = dict(mems.get(site, {}))
             self.cells[cell] = {"type": "PAD", "tile": n, "x": x, "y": y, "site": s,
-                                "params": dict(props[site]), "mem": dict(mems.get(site, {})), "pins": {}}
+                                "params": dict(props[site], **pad_delay_params(props[site], mem)), "mem": mem, "pins": {}}
             self.place_ports(cell, bid, s, x, y, outputs=lambda p: p.startswith(("di", "diq")))
 
     def add_emb(self, n, x, y, terms, props, mems):

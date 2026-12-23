@@ -1,14 +1,19 @@
-"""prjeagle.sta.sdf learn: a key that gets two values keeps the worst one, in any cell order and any --merge order."""
+"""prjeagle.sta.sdf learn: a key that gets two values keeps the worst one, in any cell order and any --merge order.
+Pads with a delay element: the INDEL / OUTDEL value is decoded, is part of the key, and is refused without an exact key."""
 import argparse
 import contextlib
 import io
 import json
 import os
+import re
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from prjeagle.sta import sdf
+from prjeagle import bitgen
+from prjeagle.netlist import pad_delay_params
+from prjeagle.sta import analyze, sdf
 
 # MSLICE carry slice, both registers used: TD's SDF gives fci SETUP 260 / HOLD -14 on one instance, 471 / -245 on another
 # (the same decoded configuration, so one table key).
@@ -94,6 +99,154 @@ class Learn(unittest.TestCase):
         self.assertEqual(sdf.worst_triple([(0, 5, 3), (1, 5, 3)]), (1, 5, 3))                # then larger min
         self.assertEqual(sdf.worst_triple([(-245, -245, -245), (-14, -14, -14)]), (-14, -14, -14))
         self.assertEqual(sdf.worst_triple([(260, 260, 260), (471, 471, 471)]), sdf.worst_triple([(471, 471, 471), (260, 260, 260)]))
+
+
+# ---- pads with a delay element. Values: TD's SDF of a build with INDEL 1 / 13 / 16 and OUTDEL 3 (max columns 2352, 3992, 4943;
+# SETUP ipad 2889 = 1054 without a delay + 1835, the delay element at INDEL 13)
+PLAIN_IN = {"IOTYPE": "PCI33", "MODE": "IN"}
+PLAIN_OUT = {"DRIVE": "4", "IOTYPE": "LVCMOS18", "MODE": "OUT"}
+IDDR = {"IDDRMODE": "DDRX1", "IN_DFFMODE": "FF", "IOTYPE": "PCI33", "MODE": "IN"}
+
+
+def indel(par, v):
+    return dict(par, INDELMUX="FIXDEL", INDEL=str(v))
+
+
+def outdel(par, v):
+    return dict(par, OUTDELMUX="FIXDEL", OUTDEL=str(v))
+
+
+def key(par, *rest):
+    return "\t".join(("PAD", sdf.signature({"params": par})) + rest)
+
+
+class PadDelayDecode(unittest.TestCase):
+    def decode(self, par):
+        """parameters -> bitgen's terms -> the bits that exist -> decoded parameters"""
+        props, mem = {k: v for k, v in par.items() if "DEL" not in k}, {}
+        # yosys JSON form of a number (32 binary digits), as bitgen reads it from the routed netlist
+        num = {k: format(int(v), "032b") if v.isdigit() else v for k, v in par.items()}
+        for t in bitgen.delay_terms("IOL0", num, "pad"):
+            m = re.match(r"(\w+)\(IOL0[.,](\w+),(\w+)\)$", t)
+            if m.group(1) == "MEMORY":
+                mem[m.group(2)] = mem.get(m.group(2), 0) | 1 << int(m.group(3))
+            elif m.group(2) == "INDELMUX" or "DO_DFFMODE" in par:   # chip database: OUTDELMUX * (DO_DFFMODE | ODDRMODE)
+                props[m.group(2)] = m.group(3)
+        return dict(props, **pad_delay_params(props, mem))
+
+    def test_every_value_round_trips(self):
+        for v in range(1, 32):
+            for par in (PLAIN_IN, IDDR):
+                self.assertEqual(self.decode(indel(par, v)), indel(par, v))
+        oddr = dict(PLAIN_OUT, DO_DFFMODE="FF", ODDRMODE="DDRX1")
+        for v in (1, 2, 3):
+            self.assertEqual(self.decode(outdel(oddr, v)), outdel(oddr, v))
+        for v in (2, 3):
+            self.assertEqual(self.decode(outdel(PLAIN_OUT, v)), outdel(PLAIN_OUT, v))
+        self.assertEqual(self.decode(outdel(PLAIN_OUT, 1)), PLAIN_OUT)     # no bit in the chip: not decodable
+
+    def test_pad_without_delay_is_unchanged(self):
+        for par in (PLAIN_IN, PLAIN_OUT, IDDR):
+            self.assertEqual(pad_delay_params(par, {}), {})
+            self.assertFalse(sdf.pad_delay({"type": "PAD", "params": par}))
+
+
+class PadDelayWrite(unittest.TestCase):
+    IOP = {key(PLAIN_IN, "ipad", "di"): [1596, 1831, 1831], key(PLAIN_OUT, "do[0]", "opad"): [4491, 4724, 4724],
+           key(indel(PLAIN_IN, 1), "ipad", "di"): [2121, 2352, 2352],
+           key(IDDR, "ipclk", "diq[0]"): [400, 567, 567], key(indel(IDDR, 13), "ipclk", "diq[0]"): [400, 567, 567]}
+    CHK = {key(IDDR, "SETUP", "ipad", "posedge ipclk"): [1054] * 3, key(IDDR, "HOLD", "ipad", "posedge ipclk"): [-969] * 3,
+           key(indel(IDDR, 13), "SETUP", "ipad", "posedge ipclk"): [2889] * 3,
+           key(indel(IDDR, 13), "HOLD", "ipad", "posedge ipclk"): [-2700] * 3}
+
+    def write(self, par):
+        """one `write` run on a fake design of one pad -> (SDF text, log)"""
+        pins = {"di": (("di",), "out")} if par["MODE"] == "IN" else {"do_0": (("do",), "in")}
+        if "IN_DFFMODE" in par:
+            pins = {"ipclk": (("ck",), "in"), "diq_0": (("diq",), "out")}
+        nl = mock.Mock(cells={"pad_x0y5_0": {"type": "PAD", "tile": "x0y5", "params": dict(par), "mem": {}, "pins": pins}},
+                       nets={(n,): {"sinks": [1], "drivers": [("cell",)]} for n in ("di", "do", "ck", "diq")})
+        nl.uf.find = lambda n: n
+        ports = {("pad_x0y5_0", p): (1, 2, []) for p, sp in (("do[0]", "do_0"), ("ipclk", "ipclk")) if sp in pins}
+        with tempfile.TemporaryDirectory(prefix="prjeagle-test-") as d:
+            f = lambda n: os.path.join(d, n)
+            for n, t in (("iop", json.dumps(self.IOP)), ("chk", json.dumps(self.CHK)),
+                         ("v", "\n  EG_PHY_PAD #(.X(1))\n    pad_x0y5_0 (.di(di));\n")):
+                with open(f(n), "w") as h:
+                    h.write(t)
+            a = argparse.Namespace(decoded="-", clktree=None, adc=None, iop=f("iop"), checks=f("chk"), netlist=f("v"),
+                                   o=f("o.sdf"), report=None)
+            buf = io.StringIO()
+            with mock.patch.object(sdf, "load_decode", return_value=(None, None, nl)), \
+                    mock.patch.object(sdf.T, "load", return_value=None), \
+                    mock.patch.object(sdf, "route_ports", return_value=(ports, {}, {})), contextlib.redirect_stdout(buf):
+                sdf.cmd_write(a)
+            with open(a.o) as h:
+                return h.read(), buf.getvalue()
+
+    def test_exact_key_and_plain_pads(self):
+        for par, line in ((indel(PLAIN_IN, 1), "(IOPATH ipad di (2121:2352:2352))"), (PLAIN_IN, "(IOPATH ipad di (1596:1831:1831))"),
+                          (PLAIN_OUT, "(IOPATH do[0] opad (4491:4724:4724))")):
+            text, log = self.write(par)
+            self.assertIn(line, text)
+            self.assertNotIn("refused", log)
+
+    def test_unlearned_value_is_refused(self):
+        # neither the pad without a delay (subset rule) nor another value stands in
+        for par in (indel(PLAIN_IN, 16), outdel(PLAIN_OUT, 3), dict(indel(PLAIN_IN, 1), IOTYPE="LVCMOS18")):
+            text, log = self.write(par)
+            self.assertNotIn("IOPATH", text)
+            self.assertIn("FALLBACK instances\trefused\tPAD\t1", log)
+            self.assertNotIn("FALLBACK instances\tsubset", log)
+
+    def test_subset_rule_kept_without_delay(self):
+        text, log = self.write(dict(PLAIN_IN, SRMODE="ASYNC"))
+        self.assertIn("(IOPATH ipad di (1596:1831:1831))", text)
+        self.assertIn("FALLBACK instances\tsubset\tPAD\t1", log)
+
+    def test_input_register_check(self):
+        text, log = self.write(indel(IDDR, 13))
+        self.assertIn("(SETUP ipad (posedge ipclk) (2889:2889:2889))", text)
+        self.assertIn("(HOLD ipad (posedge ipclk) (-2700:-2700:-2700))", text)
+        self.assertNotIn("refused", log)
+        text, log = self.write(indel(IDDR, 14))
+        self.assertNotIn("SETUP", text)
+        self.assertIn("REFUSED CHK\tPAD\t%s\tSETUP\tipad\tipclk" % sdf.signature({"params": indel(IDDR, 14)}), log)
+        self.assertIn("FALLBACK instances\trefused\tPAD\t1", log)
+        text, log = self.write(IDDR)     # no delay: no ball check line, the analyzer has its own values
+        self.assertNotIn("SETUP", text)
+        self.assertNotIn("refused", log)
+
+
+class PadDelayAnalyze(unittest.TestCase):
+    LIB = {"iol:tarc_IBI_LVCMOS33:INPUTPIN:ipad:di": [1147, 1195, 1175, 1224], analyze.IDFF_SU: [-198, -206, -170, -177],
+           analyze.IDFF_HD: [171, 178, 199, 207]}
+
+    def window(self, par, checks):
+        """analyze --io on one input register pad, clock arrival 0 -> the output"""
+        prm = ", ".join('.%s(%s)' % (k, v if v.isdigit() else '"%s"' % v) for k, v in sorted(par.items()))
+        with tempfile.TemporaryDirectory(prefix="prjeagle-test-") as d:
+            f = lambda n: os.path.join(d, n)
+            for n, t in (("v", "\n  EG_PHY_PAD #(%s)\n    pad_x0y5_0 (.ipad(ball), .ipclk(ck), .diq({nc_1, nc_0}));\n" % prm),
+                         ("lib", json.dumps({"cells": {k: {"value": v} for k, v in self.LIB.items()}})),
+                         ("sdf", '  (CELL\n    (CELLTYPE "EG_PHY_PAD")\n    (INSTANCE pad_x0y5_0)\n    (PORT ipclk (0:0:0))\n%s  )\n' % checks)):
+                with open(f(n), "w") as h:
+                    h.write(t)
+            buf = io.StringIO()
+            with mock.patch.object(sys, "argv", ["analyze", f("v"), f("sdf"), "--timinglib", f("lib"), "--io", "ball"]), \
+                    contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                analyze.main()
+            return buf.getvalue()
+
+    def test_ball_check_of_the_exact_key(self):
+        chk = "    (SETUP ipad (posedge ipclk) (2889:2889:2889))\n    (HOLD ipad (posedge ipclk) (-2700:-2700:-2700))\n"
+        self.assertIn("window at clock root: setup 2.889 hold -2.700", self.window(indel(IDDR, 13), chk))
+        self.assertIn("window at clock root: setup 1.054 hold -0.940", self.window(IDDR, ""))
+
+    def test_no_check_is_void(self):
+        out = self.window(indel(IDDR, 13), "")
+        self.assertIn("IO VOID: pad_x0y5_0 (ball) input register", out)
+        self.assertNotIn("window at clock root", out)
 
 
 if __name__ == "__main__":

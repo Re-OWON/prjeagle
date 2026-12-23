@@ -89,6 +89,19 @@ def load_checks(path):
 HARD_BLOCKS = ("DSP", "FIFO", "EMB_32K", "BRAM")
 
 
+def pad_delay(c):
+    """a pad with a delay element (INDELMUX / OUTDELMUX, or an INDEL / OUTDEL field without its mux)"""
+    p = c["params"]
+    return c["type"] == "PAD" and any(str(p.get(k, 0)) != "0" or p.get(k + "MUX", "NODEL") != "NODEL" for k in ("INDEL", "OUTDEL"))
+
+
+def exact_only(c):
+    """Cells that take the values of their exact key or none: HARD_BLOCKS (HARD BLOCK RULE), and pads with a delay element.
+    The delay taps move ipad -> di by 0.5 to 3.7 ns (TD: 2352 at INDEL 1, 5562 at 31, 1831 without a delay), so the key of a
+    pad without them, or of another tap, is no bound. INDEL / OUTDEL are parameters, so signature() carries the value."""
+    return c["type"] in HARD_BLOCKS or pad_delay(c)
+
+
 def fallback_ok(c, pin, outs_used):
     """The configuration-free check fallback only where a register captures the pin: slice LUT input
     a..e[k] needs FF k used with D from F / FX (REGk_SD; an FX register takes both halves), mi[k] needs FF k used with
@@ -671,6 +684,7 @@ def cmd_write(a):
         if c["type"] == "PAD":
             c = with_vccio(c, gvcc.get(pad_group(c)))   # bank voltage into the key
         sig = signature(c)
+        exact_kind = "delay pad" if c["type"] == "PAD" else "hard block"
         body = []
         pv = dict(byc.get(cn, {}))
         if c["type"] == "PAD" and "clk" in pv and "ipclk" not in pv and "ipclk" in c["pins"] and \
@@ -715,8 +729,8 @@ def cmd_write(a):
             if k in tab:
                 v = tab[k]
                 istat["exact configuration"] += 1
-            elif c["type"] in HARD_BLOCKS:   # exact key or no arc
-                istat["hard block arc refused (no learned configuration)"] += 1
+            elif exact_only(c):   # exact key or no arc
+                istat["%s arc refused (no learned configuration)" % exact_kind] += 1
                 fbk["REFUSED " + k] += 1
                 fbi[("refused", c["type"])].add(cn)
                 continue
@@ -761,9 +775,9 @@ def cmd_write(a):
                 fbk[k] += 1
                 fbi[("generic", c["type"])].add(cn)
             iops.append('      (IOPATH %s %s (%d:%d:%d))' % (i, o, v[0], v[1], v[2]))
-        if c["type"] in HARD_BLOCKS:   # used outputs without an arc in the learned key (key not learned: in any key of the type)
+        if exact_only(c):   # used outputs without an arc in the learned key (key not learned: in any key of the type)
             for o in sorted(outs_used - {padpin} - {o_ for _, o_ in cand}):
-                istat["hard block output refused (no learned arc)"] += 1
+                istat["%s output refused (no learned arc)" % exact_kind] += 1
                 fbk["REFUSED %s\t%s\t*\t%s" % (c["type"], sig, o)] += 1
                 fbi[("refused", c["type"])].add(cn)
         # TD's SETUP / HOLD checks for the routed inputs (CHECKS table, full configuration)
@@ -789,8 +803,8 @@ def cmd_write(a):
                             if v is not None:
                                 edge = "negedge" if neg else e_
                                 break
-                        if v is not None and not exact and c["type"] in HARD_BLOCKS:
-                            istat["hard block check refused (no learned configuration)"] += 1
+                        if v is not None and not exact and exact_only(c):
+                            istat["%s check refused (no learned configuration)" % exact_kind] += 1
                             fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
                             fbi[("refused", c["type"])].add(cn)
                             fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
@@ -802,6 +816,19 @@ def cmd_write(a):
                                 fbk["CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
                                 fbi[("check", c["type"])].add(cn)
                                 fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
+            if pad_delay(c) and c["params"].get("IN_DFFMODE") == "FF":
+                # input register behind the delay element: prjeagle.sta.analyze takes the ball check of these lines. (Without
+                # a delay it takes buffer + register from the speed model, so other pads get no line.)
+                for kind in ("SETUP", "HOLD"):
+                    v = checks.get("%s\t%s\t%s\tipad\tposedge ipclk" % (c["type"], sigc0, kind))
+                    if v is None:
+                        istat["delay pad check refused (no learned configuration)"] += 1
+                        fbk["REFUSED CHK\t%s\t%s\t%s\tipad\tipclk" % (c["type"], sigc0, kind)] += 1
+                        fbi[("refused", c["type"])].add(cn)
+                        fbc.setdefault((c["type"], sigc0), (cn, c["params"], sorted(ins), sorted(outs_used)))
+                    else:
+                        chks.append('      (%s ipad (posedge ipclk) (%d:%d:%d))' % (kind, v[0], v[1], v[2]))
+                        istat["checks"] += 1
         if not body and not iops and not chks:
             continue
         lines.append('  (CELL')
@@ -822,8 +849,8 @@ def cmd_write(a):
         print("IOPATH fallback\t%d\t%s" % (n, k))
     # one line per (level, cell type): the number of cell INSTANCES that took the level (an instance with several arcs counts once);
     # levels: generic = (type, pins) value of no learned configuration, subset = a learned configuration with fewer settings,
-    # refused = a pad clock arc or a hard block's arc / check not written, or a used hard block output without any arc in the
-    # table (HARD BLOCK RULE; the cell's configuration is in its CHK fallback cell / IOPATH fallback REFUSED lines), check =
+    # refused = a pad clock arc, or an arc / check of a hard block or a pad with a delay element not written, or a used output of
+    # those without any arc in the table (exact_only; the cell's configuration is in its CHK fallback cell / IOPATH fallback REFUSED lines), check =
     # the configuration-free check fallback.
     # The marker line is always printed (a log without it comes from a STA without this count)
     print("FALLBACK instances counted\t%d cells" % len([1 for cn in nl.cells if cn in ours]))
