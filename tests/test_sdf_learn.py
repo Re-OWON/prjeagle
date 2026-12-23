@@ -316,6 +316,28 @@ class FxAndHardBlockChecks(unittest.TestCase):
         self.assertIn("(SETUP a[1] (posedge clk) (848:848:848))", text)
         self.assertIn("(HOLD a[1] (posedge clk) (-570:-570:-570))", text)
 
+    FIFO = {"FIFO\tMODE=FIFO8K\tSETUP\tdia[0]\tposedge clkw": [250] * 3, "FIFO\tMODE=FIFO8K\tHOLD\tdia[0]\tposedge clkw": [200] * 3,
+            "FIFO\tMODE=FIFO8K\tSETUP\tre\tposedge clkr": [300] * 3}
+
+    def test_hard_block_pin_without_value_is_refused(self):
+        # t_fifo9: dib[*] has no value in any configuration (TD SETUP 250 / HOLD 200 on posedge clkw)
+        par = {"MODE": "FIFO8K"}
+        text, log = self.write("FIFO", par, ["dia[0]", "dib[0]", "oreb", "clkw"], ["do"], self.FIFO)
+        self.assertIn("(SETUP dia[0] (posedge clkw) (250:250:250))", text)
+        sig = sdf.signature_checks({"params": par})
+        for kind in ("SETUP", "HOLD"):
+            self.assertNotIn("%s dib[0]" % kind, text)
+            self.assertIn("REFUSED CHK\tFIFO\t%s\t%s\tdib[0]\tclkw" % (sig, kind), log)     # clock from the learned sibling dia
+            self.assertNotIn("REFUSED CHK\tFIFO\t%s\t%s\tdib[0]\tclkr" % (sig, kind), log)
+        self.assertIn("REFUSED CHK\tFIFO\t%s\tSETUP\toreb\tclkr" % sig, log)   # no sibling: every clock of the type
+        self.assertIn("REFUSED CHK\tFIFO\t%s\tSETUP\toreb\tclkw" % sig, log)
+        self.assertNotIn("REFUSED CHK\tFIFO\t%s\tSETUP\tclkw" % sig, log)        # a clock pin has no check
+        self.assertNotIn("REFUSED CHK\tFIFO\t%s\tSETUP\tdia[0]" % sig, log)
+
+    def test_hard_block_pin_with_value_is_not_refused(self):
+        text, log = self.write("FIFO", {"MODE": "FIFO8K"}, ["dia[0]", "re", "clkw"], ["do"], self.FIFO)
+        self.assertNotIn("REFUSED CHK", log)
+
 
 class PadDelayAnalyze(unittest.TestCase):
     LIB = {"iol:tarc_IBI_LVCMOS33:INPUTPIN:ipad:di": [1147, 1195, 1175, 1224], analyze.IDFF_SU: [-198, -206, -170, -177],

@@ -124,6 +124,26 @@ def fallback_ok(c, pin, outs_used):
     return (sd[k] in ("F", "FX") or fx) if m.group(1) != "mi" else (sd[k] == "" or fx)
 
 
+CLOCK_PINS = ("clk", "clka", "clkb", "clkr", "clkw")
+
+
+def check_clocks(checks, ty, kind, pin):
+    """The clock(s) of a hard-block input that no learned configuration has a check value for. A learned sibling of the same stem
+    (dib: dia, rstb: rsta, bit index and a / b dropped) names it; else every clock the type has a check on (the log line is then
+    given per clock, the one TD uses is among them)."""
+    stem = re.sub(r"\[\d+\]$", "", pin).rstrip("ab") or pin
+    stem_clk, all_clk = set(), set()
+    for k in checks:
+        t, _, kd, p, ec = k.split("\t")
+        if t != ty:
+            continue
+        clk = ec.split(" ", 1)[1]
+        all_clk.add(clk)
+        if kd == kind and (re.sub(r"\[\d+\]$", "", p).rstrip("ab") or p) == stem:
+            stem_clk.add(clk)
+    return sorted(stem_clk or all_clk) or ["clk"]
+
+
 def latch_sig(ty, sig, pin, has):
     """A latch has the checks of the same configuration as a flip-flop (TD SDF): an
     unlearned DFFMODE=LATCH signature is looked up as DFFMODE=FF / without DFFMODE (= the uarch check lookup)"""
@@ -808,6 +828,7 @@ def cmd_write(a):
                     # capture edge: TD writes (negedge clk) for CLKMUX=INV registers (TD-built test design;
                     # latches alike (TD times a latch as a register on its CLKMUX edge, TD-built test design
                     neg = str(c["params"].get("CLKMUX", "")).strip() == "INV"
+                    valued = False
                     for clk in ("clk", "clka", "clkb", "clkr", "clkw"):
                         v, edge = None, "posedge"
                         for e_ in (("negedge", "posedge") if neg else ("posedge", "negedge")):
@@ -823,6 +844,7 @@ def cmd_write(a):
                             if exact or not neg:
                                 break       # a fallback of a falling-edge register takes the worst of both edges: the few
                                             # learned negedge keys do not cover the type (LSLICE sr hold -55, TD -35)
+                        valued = valued or v is not None
                         if v is not None and not exact and exact_only(c):
                             istat["%s check refused (no learned configuration)" % exact_kind] += 1
                             fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
@@ -836,6 +858,14 @@ def cmd_write(a):
                                 fbk["CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
                                 fbi[("check", c["type"])].add(cn)
                                 fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
+                    if not valued and not exact and c["type"] in HARD_BLOCKS and i not in CLOCK_PINS:
+                        # a routed hard-block input no learned configuration has a value for (FIFO dib / orea / oreb, BRAM rsta /
+                        # rstb): TD writes a check, we none: named in the log, so the path is refused, not silently untimed
+                        for clk in check_clocks(checks, c["type"], kind, i):
+                            istat["%s check refused (no learned value)" % exact_kind] += 1
+                            fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
+                            fbi[("refused", c["type"])].add(cn)
+                            fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
             if pad_delay(c) and c["params"].get("IN_DFFMODE") == "FF":
                 # input register behind the delay element: prjeagle.sta.analyze takes the ball check of these lines. (Without
                 # a delay it takes buffer + register from the speed model, so other pads get no line.)
