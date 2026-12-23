@@ -511,7 +511,7 @@ def td_to_ours(cells, pnl, tdroute, netlist, names=False):
 def worst_triple(values):
     """The one triple a table keeps when a key got several: the largest max column (ties: larger typ, then min), one real
     triple, min and typ stay the ones of the same entry. SETUP and IOPATH: the slowest; HOLD: the largest hold value,
-    the one that asks for the most data delay. Independent of the order the values come in (same ordering as gen_worst)."""
+    the one that asks for the most data delay. Independent of the order the values come in."""
     return max(values, key=lambda v: (v[2], v[1], v[0]))
 
 
@@ -585,9 +585,16 @@ def check_worst(checks):
     return chk_has, chk_gen
 
 
+def widen(acc, v):
+    """ENVELOPE RULE (one rule, two implementations: = uarch td_widen): an IOPATH value that stands for several learned keys is
+    their smallest min and largest typ / max, never the triple of one key: the slowest key's min (DSP clk -> p 3291 of a key
+    without the output register, 791 with it) hides a hold violation. acc None = the first key."""
+    return tuple(v) if acc is None else (min(acc[0], v[0]), max(acc[1], v[1]), max(acc[2], v[2]))
+
+
 def gen_worst(tab):
-    """Generic IOPATH fallback per (type, in, out) without configuration: worst case = the largest max column of the table
-    (ties: larger typ, then min), the uarch's td_iop_generic rule (eg4.cc td_load), independent of key order.
+    """Generic IOPATH fallback per (type, in, out) without configuration: the envelope (widen) of all its keys in the
+    table, the uarch's td_iop_generic rule (td_load), independent of key order.
     gen = exact pins as the uarch keys it; gen_col = the same with bit indices collapsed [n] -> [*], used only for a pin
     the table has no exact key for (prjeagle.sta.sdf only; the uarch writes no arc there).
     Returns (gen, gen_col, sub); sub = (type, in, out) -> [(settings, value)] in key order (= the uarch IOPATH list)."""
@@ -599,8 +606,7 @@ def gen_worst(tab):
         sub[(ty, i, o)].append(({x for x in sig.split(";") if x}, v))
         for d_, gk_ in ((gen, "%s|%s|%s" % (ty, i, o)),
                         (gen_col, "%s|%s|%s" % (ty, re.sub(r"\[\d+\]", "[*]", i), re.sub(r"\[\d+\]", "[*]", o)))):
-            if gk_ not in d_ or (v[2], v[1], v[0]) > (d_[gk_][2], d_[gk_][1], d_[gk_][0]):
-                d_[gk_] = tuple(v)
+            d_[gk_] = widen(d_.get(gk_), v)
     return gen, gen_col, sub
 
 
@@ -613,7 +619,7 @@ def outreg_side(o):
 def outreg_worst(tab):
     """OUTREG RULE (one rule, two implementations: = uarch eg4.cc td_iop_outreg / td_cell_arc): a block RAM output whose
     port runs its output register (doa with REGMODE_A = OUTREG, dob with REGMODE_B = OUTREG) and whose configuration
-    has no exact key takes the worst value (gen_worst order) of the learned OUTREG configurations of the same type and
+    has no exact key takes the envelope (widen) of the learned OUTREG configurations of the same type and
     pins, bit index collapsed (dob[*]); the subset / (type, pins) fallbacks mix in the NOREG arc (EMB_32K clkb -> dob
     3970 ps vs 590 OUTREG, TD-built test design; TD timing library tarc_clk2qb_REGMODE_B_OUTREG).
     Returns {"type|in|out[*]": value}."""
@@ -624,8 +630,7 @@ def outreg_worst(tab):
         if not side or "REGMODE_%s=OUTREG" % side not in sig.split(";"):
             continue
         gk = "%s|%s|%s" % (ty, i, re.sub(r"\[\d+\]", "[*]", o))
-        if gk not in out or (v[2], v[1], v[0]) > (out[gk][2], out[gk][1], out[gk][0]):
-            out[gk] = tuple(v)
+        out[gk] = widen(out.get(gk), v)
     return out
 
 
@@ -720,10 +725,13 @@ def cmd_write(a):
                 istat["OUTREG configuration"] += 1
                 fbi[("outreg", c["type"])].add(cn)
             elif any(e <= full and vcc(e) == vcc(full) for e, _ in sub.get((c["type"], i, o), [])):
-                # configuration not learned exactly: the learned one whose settings the cell all has, most
-                # settings, first in key order (= uarch td_cell_arc; e.g. LVCMOS18 OUT + SRMODE=ASYNC -> stock key)
-                _, _, v, e_ = max(((len(e), -n, v_, e) for n, (e, v_) in enumerate(sub[(c["type"], i, o)])
-                                   if e <= full and vcc(e) == vcc(full)), key=lambda t: t[:2])   # never across bank voltages
+                # configuration not learned exactly: the envelope (widen) of the learned ones whose settings the cell all
+                # has (= uarch td_cell_arc; e.g. LVCMOS18 OUT + SRMODE=ASYNC -> stock key); e_ = the one with most settings
+                v, e_ = None, None
+                for e, v_ in sub[(c["type"], i, o)]:
+                    if e <= full and vcc(e) == vcc(full):   # never across bank voltages
+                        v = widen(v, v_)
+                        e_ = e if e_ is None or len(e) > len(e_) else e_
                 miss = sorted({x.split("=")[0] for x in own - e_} - {"PULLMODE"})
                 if c["type"] == "PAD" and i in ("ipclk", "osclk", "clk") and miss:
                     # an IO-register clock arc from a key lacking a setting other than PULLMODE (TD-proven
