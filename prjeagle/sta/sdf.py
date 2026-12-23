@@ -797,12 +797,18 @@ def cmd_write(a):
                     for clk in ("clk", "clka", "clkb", "clkr", "clkw"):
                         v, edge = None, "posedge"
                         for e_ in (("negedge", "posedge") if neg else ("posedge", "negedge")):
-                            v = checks.get("%s\t%s\t%s\t%s\t%s %s" % (c["type"], sigc, kind, i, e_, clk)) if exact \
+                            w = checks.get("%s\t%s\t%s\t%s\t%s %s" % (c["type"], sigc, kind, i, e_, clk)) if exact \
                                 else chk_gen.get((c["type"], kind, i, e_ + " " + clk, relkey(i, sigc)),
                                                  chk_gen.get((c["type"], kind, i, e_ + " " + clk)))
-                            if v is not None:
-                                edge = "negedge" if neg else e_
-                                break
+                            if w is None:
+                                continue
+                            if v is None:
+                                v, edge = w, "negedge" if neg else e_
+                            elif w[2] > v[2]:
+                                v = w
+                            if exact or not neg:
+                                break       # a fallback of a falling-edge register takes the worst of both edges: the few
+                                            # learned negedge keys do not cover the type (LSLICE sr hold -55, TD -35)
                         if v is not None and not exact and exact_only(c):
                             istat["%s check refused (no learned configuration)" % exact_kind] += 1
                             fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1

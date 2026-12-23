@@ -250,6 +250,35 @@ class PadDelayWrite(unittest.TestCase):
         self.assertNotIn("refused", log)
 
 
+class NegedgeFallback(unittest.TestCase):
+    """configuration-free check of a slice register: a falling-edge one takes the worst of both edges, an exact key stays"""
+    CHK = {"LSLICE\tREG0_SD=X\tHOLD\tsr\tposedge clk": [9] * 3, "LSLICE\tCLKMUX=INV;REG0_SD=Y\tHOLD\tsr\tnegedge clk": [-55] * 3}
+
+    def write(self, **par):
+        c = {"type": "LSLICE", "tile": "x1y1", "params": par, "mem": {}, "pins": {"sr": (("sr",), "in"), "clk": (("ck",), "in")}}
+        nl = mock.Mock(cells={"x1y1_s2": c}, nets={(n,): {"sinks": [1], "drivers": [("cell",)]} for n in ("sr", "ck")})
+        nl.uf.find = lambda n: n
+        with tempfile.TemporaryDirectory(prefix="prjeagle-test-") as d:
+            f = lambda n: os.path.join(d, n)
+            for n, t in (("iop", "{}"), ("chk", json.dumps(self.CHK)), ("v", "\n  EG_PHY_LSLICE #(.X(1))\n    x1y1_s2 (.sr(sr));\n")):
+                with open(f(n), "w") as h:
+                    h.write(t)
+            a = argparse.Namespace(decoded="-", clktree=None, adc=None, iop=f("iop"), checks=f("chk"), netlist=f("v"), o=f("o.sdf"), report=None)
+            ports = {("x1y1_s2", p): (1, 2, []) for p in ("sr", "clk")}
+            with mock.patch.object(sdf, "load_decode", return_value=(None, None, nl)), mock.patch.object(sdf.T, "load", return_value=None), \
+                    mock.patch.object(sdf, "route_ports", return_value=(ports, {}, {})), contextlib.redirect_stdout(io.StringIO()):
+                sdf.cmd_write(a)
+            with open(a.o) as h:
+                return h.read()
+
+    def test_worst_of_both_edges(self):
+        self.assertIn("(HOLD sr (negedge clk) (9:9:9))", self.write(REG0_SD="Z", CLKMUX="INV"))
+        self.assertIn("(HOLD sr (posedge clk) (9:9:9))", self.write(REG0_SD="Z"))
+
+    def test_exact_key_stays(self):
+        self.assertIn("(HOLD sr (negedge clk) (-55:-55:-55))", self.write(REG0_SD="Y", CLKMUX="INV"))
+
+
 class PadDelayAnalyze(unittest.TestCase):
     LIB = {"iol:tarc_IBI_LVCMOS33:INPUTPIN:ipad:di": [1147, 1195, 1175, 1224], analyze.IDFF_SU: [-198, -206, -170, -177],
            analyze.IDFF_HD: [171, 178, 199, 207]}
