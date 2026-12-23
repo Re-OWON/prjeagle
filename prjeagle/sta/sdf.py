@@ -5,7 +5,8 @@ the routing that is actually in the bitstream, instance/pin names of the netlist
 Subcommands (python -m prjeagle.sta.sdf --db DB_DIR <cmd> ...):
   learn  TD.sdf TD.pnl TDROUTE.v NETLIST.v TILES/decoded.json -o IOP.json [--merge] [--checks CHECKS.json]
          cell IOPATH table: (cell type, configuration, in pin, out pin) -> TD's value, learned from a TD SDF; a key that
-         gets several values (also against the table of --merge) keeps the worst: largest max, see worst_triple
+         gets several values (also against the table of --merge) keeps the envelope: smallest min, largest typ and max
+         (iopath_envelope); a SETUP / HOLD key the worst one: largest max, see worst_triple
          (IOP.json / CHECKS.json are derived from vendor output: keep them out of a public repository)
   write  TILES/decoded.json NETLIST.v --iop IOP.json -o OUT.sdf [--checks CHECKS.json] [--report OUT.txt]
          PORT = routing delay per input pin (prjeagle.timing: pip class, _md, fanout bucket, rise/fall sums),
@@ -522,6 +523,17 @@ def worst_triple(values):
     return max(values, key=lambda v: (v[2], v[1], v[0]))
 
 
+def iopath_envelope(values):
+    """The one triple a table keeps for an IOPATH key that got several values: smallest min, largest typ and max (the ENVELOPE
+    RULE of widen). worst_triple keeps the whole triple of the slowest entry, whose min can be larger than the min of another
+    entry of the key and then hides a hold violation. SETUP / HOLD keys stay on worst_triple (their max column is the check).
+    Independent of the order the values come in."""
+    acc = None
+    for v in values:
+        acc = widen(acc, v)
+    return acc
+
+
 def cmd_learn(a):
     _, _, nl = load_decode(a.decoded)
     td = td_to_ours(read_sdf(a.sdf), a.pnl, a.tdroute, a.netlist)
@@ -540,7 +552,7 @@ def cmd_learn(a):
             vals[iop_key(with_vccio(c, vccio.get(cn)), i, o)][v] += 1
             n += 1
     conf = {k: c for k, c in vals.items() if len(c) > 1}
-    out = {k: list(worst_triple(c)) for k, c in vals.items()}
+    out = {k: list(iopath_envelope(c)) for k, c in vals.items()}
     json.dump(out, open(a.o, "w"), indent=0, sort_keys=True)
     if a.checks:
         # TD's SETUP / HOLD checks per (type, configuration, data pin, clock edge)
@@ -570,7 +582,7 @@ def cmd_learn(a):
         print("checks: %d keys (%d with more than one value, the worst kept)" % (len(cout), len(cconf)))
         for k, c in list(cconf.items())[:20]:
             print("  conflict", k, "kept", cout[k], "of", sorted(c))
-    print("learned %d IOPATH entries -> %d keys (%d with more than one value, the worst kept)" % (n, len(out), len(conf)))
+    print("learned %d IOPATH entries -> %d keys (%d with more than one value, the envelope kept)" % (n, len(out), len(conf)))
     for k, c in list(conf.items())[:20]:
         print("  conflict", k, "kept", out[k], "of", sorted(c))
 

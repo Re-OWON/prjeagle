@@ -51,7 +51,8 @@ class Learn(unittest.TestCase):
         sig = sdf.signature_checks({"params": PARAMS})
         self.assertEqual(checks["MSLICE\t%s\tSETUP\tfci\tposedge clk" % sig], [471, 471, 471])
         self.assertEqual(checks["MSLICE\t%s\tHOLD\tfci\tposedge clk" % sig], [-14, -14, -14])   # the larger hold value
-        self.assertEqual(iopath["MSLICE\t%s\tfci\tfco" % sdf.signature({"params": PARAMS})], [190, 195, 200])
+        # IOPATH: the envelope of the two cells (smallest min, largest typ and max), not the triple of the slowest cell
+        self.assertEqual(iopath["MSLICE\t%s\tfci\tfco" % sdf.signature({"params": PARAMS})], [90, 195, 200])
 
     def test_cell_order_does_not_matter(self):
         for order in (["x1y1_s0", "x2y2_s0"], ["x2y2_s0", "x1y1_s0"]):
@@ -79,6 +80,14 @@ class Learn(unittest.TestCase):
             return self.learn(d, tag, [name], merge)
         finally:
             CELLS.update(saved)
+
+    def test_iopath_envelope(self):
+        # a key with several values: smallest min, largest typ and max over all of them, whatever the order (the stored min
+        # of the slowest triple alone hides a hold violation: DSP clk -> p 3291 without, 791 with the output register)
+        for vals in ([(3291, 3500, 3600), (791, 933, 933)], [(791, 933, 933), (3291, 3500, 3600)]):
+            self.assertEqual(sdf.iopath_envelope(vals), (791, 3500, 3600))
+        self.assertEqual(sdf.iopath_envelope([(5, 6, 7)]), (5, 6, 7))
+        self.assertEqual(sdf.iopath_envelope([(-3, 0, 1), (2, 2, 2)]), (-3, 2, 2))
 
     def test_worst_triple(self):
         self.assertEqual(sdf.worst_triple([(1, 2, 3), (0, 5, 3), (9, 1, 2)]), (0, 5, 3))     # tie on max: larger typ wins
