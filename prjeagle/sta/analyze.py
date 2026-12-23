@@ -188,7 +188,7 @@ CLK_OCV = 0.05   # hold margin clock term: sibling-branch on-chip variation, HYP
 
 def main():
     # the script body: it runs when the file is executed; the module-level defs above read these names as globals
-    global A, CAPNEG, HB_IOPIN, HB_NOARC, HFAIL, HOLD_FAIL, HVOID, INST, IOHOLD_NOARC, IOREG_NOARC, IOREG_NOTE
+    global A, SLICE_VOID, CAPNEG, HB_IOPIN, HB_NOARC, HFAIL, HOLD_FAIL, HVOID, INST, IOHOLD_NOARC, IOREG_NOARC, IOREG_NOTE
     global IOREG_VOID, LATCH, LIB, MLOOPN, NEG, NEXACT, NOROUTE, P0, PADIN, PF, PRM, REGOUT_PAD, T, TRK, UNTRAV, _
     global a, am, ap, arr, arrmin_h, atball, b, ball, best, best_, body, busy, c, cM, cap, cd, cells, ck, clk, cm
     global cmemo, cmn, cmx, cnc, cnt, common, cone_h, cons, cp, cpad, cps, crp, d, dat, ddr, dec_sdf, dep, dmin, dmn
@@ -271,6 +271,20 @@ def main():
             hold[(inst, p)] = (clk, int(v.split(":")[2]))
         for p, v in re.findall(r"\(PORT (\S+) \(([-\d:]+)\)\)", body):
             portmin[(inst, p)] = int(v.split(":")[0])
+
+    # a register slice whose output q is used must have its clock-pin PORT and a clk -> q IOPATH: without them the launch
+    # reads as clock arrival 0 + clk2q 0 (arrival() above), optimistic. A slice whose register is not in use stays silent
+    # (its mi / ce / sr checks without a clk are normal).
+    SLICE_VOID = []
+    for n, (ty, pins) in sorted(cells.items()):
+        if ty not in ("EG_PHY_MSLICE", "EG_PHY_LSLICE"):
+            continue
+        qs = [pname("q", k, len(pins["q"])) for k, e in enumerate(pins.get("q", [])) if isnet(e) and loads.get(e)]
+        if qs and ((n, "clk") not in port or any("clk" not in iop.get((n, q), {}) for q in qs)):
+            SLICE_VOID.append(n)
+    if SLICE_VOID:
+        print("SLICE VOID: %d slices with a used register output q and no PORT clk or no clk -> q IOPATH in the SDF (first: %s)" % (
+            len(SLICE_VOID), " ".join(SLICE_VOID[:6])))
 
     # pads with a delay element: the ball check of the input register from the SDF (sta.sdf write: exact configuration only)
     delay_pads = {n for n, p in PRM.items() if pad_delay({"type": "PAD", "params": p})}
@@ -504,7 +518,7 @@ def main():
         if IOREG_NOTE:
             print("IOREG clk routed, no register mode (not timed): %s" % " ".join(sorted(IOREG_NOTE)))
         # any IOREG VOID fails the run (the caller judges rc; a VOID pad's endpoints vanish)
-        sys.exit(3 if IOREG_VOID or IOREG_NOARC else 0)
+        sys.exit(3 if IOREG_VOID or IOREG_NOARC or SLICE_VOID else 0)
 
     P0 = {}                                            # clock net -> (trunk min, trunk max): max of mins, min of maxes
     if A.clktree:
@@ -869,6 +883,9 @@ def main():
     if IOREG_VOID or IOREG_NOARC:   # VOID IO registers fail the gate (their endpoints are missing)
         print("IOREG VOID: %d pad pins (clock PORT missing / rst, ce untimeable), %d IO-register arcs missing -> exit 3" % (
             len(IOREG_VOID), len(IOREG_NOARC)))
+        sys.exit(3)
+    if SLICE_VOID:   # launches at arrival 0 are optimistic: the gate fails
+        print("SLICE VOID: %d register slices without a clock PORT / clk -> q IOPATH -> exit 3" % len(SLICE_VOID))
         sys.exit(3)
 
 
