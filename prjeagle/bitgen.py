@@ -157,7 +157,8 @@ def delay_terms(tok, par, cname):
     """INDELMUX / OUTDELMUX FIXDEL + INDEL 1..31 / OUTDEL 1..3 -> terms of IOL site tok. TD oracle: INDEL v sets
     MEMORY(IOL<k>,INDEL,i) for the bits of v - 1 (1 -> none, 13 -> 2,3, 31 -> 1..4), OUTDEL the same (3 -> 1); the
     OUTDELMUX FIXDEL bit is TD's expression OUTDELMUX * (DO_DFFMODE | ODDRMODE), so a plain output gets OUTDEL bits only.
-    Value 0 / DYNDEL not TD-seen -> refused."""
+    Value 0 / DYNDEL not TD-seen -> refused. OUTDEL 1 on a plain output sets no bit and TD times it 69 ps slower than
+    a plain pad (hold-out run 2: 4793 vs 4724) -> refused, no image can carry it."""
     out = []
     for k, top in DELAY_MAX.items():
         mux = param_str(par.get(k + "MUX", "NODEL"))
@@ -172,6 +173,9 @@ def delay_terms(tok, par, cname):
         if shape not in ((mode, "NONE", "NONE"), (mode, "FF", "DDRX1")):
             raise SystemExit("bitgen: pad %s %s on MODE %s %s %s %s %s: TD-seen only on a plain %s pad or DDRX1"
                              " (oracle)" % (cname, k, shape[0], reg, shape[1], ddr, shape[2], mode))
+        if k == "OUTDEL" and val == 1 and shape == (mode, "NONE", "NONE"):
+            raise SystemExit("bitgen: pad %s OUTDEL 1 on a plain output: no bit exists and TD times it 69 ps slower than a pad"
+                             " without a delay (oracle): not buildable, use OUTDEL 2 or 3 or no delay" % cname)
         out.append("PROPERTY(%s.%sMUX,FIXDEL)" % (tok, k))
         out += ["MEMORY(%s,%s,%d)" % (tok, k, i) for i in range(top.bit_length()) if (val - 1) >> i & 1]
     return out

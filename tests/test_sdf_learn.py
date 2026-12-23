@@ -143,7 +143,14 @@ class PadDelayDecode(unittest.TestCase):
             self.assertEqual(self.decode(outdel(oddr, v)), outdel(oddr, v))
         for v in (2, 3):
             self.assertEqual(self.decode(outdel(PLAIN_OUT, v)), outdel(PLAIN_OUT, v))
-        self.assertEqual(self.decode(outdel(PLAIN_OUT, 1)), PLAIN_OUT)     # no bit in the chip: not decodable
+
+    def test_outdel_1_on_a_plain_output_is_refused(self):
+        # no bit in the chip and TD times it 69 ps slower than a plain pad (4793 vs 4724): no image can carry it
+        with self.assertRaises(SystemExit) as r:
+            self.decode(outdel(PLAIN_OUT, 1))
+        self.assertIn("OUTDEL 1 on a plain output", str(r.exception))
+        oddr = dict(PLAIN_OUT, DO_DFFMODE="FF", ODDRMODE="DDRX1")
+        self.assertEqual(self.decode(outdel(oddr, 1)), outdel(oddr, 1))     # behind a register the FIXDEL bit exists
 
     def test_pad_without_delay_is_unchanged(self):
         for par in (PLAIN_IN, PLAIN_OUT, IDDR):
