@@ -153,6 +153,12 @@ def rnode(x, y, wire):
     return s if s else (x, y, wire)
 
 
+# wires that exist once chip-wide (node ("G", name)); prjeagle.sta.sdf clock_node names clock-tile wires with the same pattern
+CLOCK_GLOB = re.compile(r"^(hpmx\d[lr]|vpmx\d[tb]|vtk\d+|pll\d_clkc\d|gckio[lrtb]_\d|gclkio[lrtb]_\d|"
+                        r"gpll\d_clkin\d|dpclkio_\d|osc_clk|fclk[lrtb]_\d|fclkct_\d|"
+                        r"ioclk\d_clko\d|clkdiv\d_div[1x])$")     # bank IO clocks / dividers
+
+
 class Netlist:
     def __init__(self, arch, decoded, tilegrid, pads=None):
         self.a = arch
@@ -220,9 +226,7 @@ class Netlist:
     GLOB = None
 
     def add_clock_tiles(self):
-        glob = re.compile(r"^(hpmx\d[lr]|vpmx\d[tb]|vtk\d+|pll\d_clkc\d|gckio[lrtb]_\d|gclkio[lrtb]_\d|"
-                          r"gpll\d_clkin\d|dpclkio_\d|osc_clk|fclk[lrtb]_\d|fclkct_\d|"
-                          r"ioclk\d_clko\d|clkdiv\d_div[1x])$")     # bank IO clocks / dividers
+        glob = CLOCK_GLOB
         # chip-wide fixed links (both ends global), e.g. csb vtk <- hpmx/vpmx: the csb tile has no bits
         for g in self.a.groups[1:]:
             for dst, srcs in g["mux"].items():

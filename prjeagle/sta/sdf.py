@@ -252,8 +252,7 @@ def load_decode(decoded_path):
     return arch, tg, nl
 
 
-CLOCK_GLOB = re.compile(r"^(hpmx\d[lr]|vpmx\d[tb]|vtk\d+|pll\d_clkc\d|gckio[lrtb]_\d|gclkio[lrtb]_\d|"
-                        r"gpll\d_clkin\d|dpclkio_\d|osc_clk|fclk[lrtb]_\d|fclkct_\d)$")
+CLOCK_GLOB = NL.CLOCK_GLOB   # one pattern with prjeagle.netlist add_clock_tiles (the ioclk / clkdiv wires were missing here)
 
 
 def clock_node(tile):
@@ -403,6 +402,11 @@ def ff_used(nl, c):
 CLOCK_PINS = ("clk", "clka", "clkb", "clkr", "clkw", "ipclk", "osclk")
 
 
+def pad_clock_root(nl, n):
+    """A global clock root node of a pad-fed clock: ('G', 'gckio<s>_<k>') or ('G', 'gclkio<s>_<k>')."""
+    return isinstance(n, tuple) and len(n) == 2 and n[0] == "G" and re.match(r"^gcl?kio[lrtb]_\d$", n[1]) is not None
+
+
 def route_ports(arch, tg, nl, lib):
     """{(cell, sdf pin): (min, max, [(cls, fanout)])} for every input pin whose route reaches its driver."""
     g = Graph(arch, tg, nl, lib)
@@ -412,6 +416,9 @@ def route_ports(arch, tg, nl, lib):
             if d == "out":
                 drv[tuple(node) if isinstance(node, list) else node] = (cn, p)
     paths = {}
+    drv_class = {}   # union-find class of a driver's output net -> that driver's own node
+    for node in drv:
+        drv_class.setdefault(nl.uf.find(node), node)
     used_fixed = collections.Counter()
     seen_fixed = set()
     stat = collections.Counter()
@@ -431,6 +438,11 @@ def route_ports(arch, tg, nl, lib):
                 guard += 1
                 pr = g.parent(n)
                 if pr is None:
+                    # the walk ends on a node that has no routing parent: a clock-pad node (gckio<s>_<k> merged with the pad's
+                    # gclkio<s>_<k> and its di output, prjeagle.netlist add_gckio_default) is the pad's own output net
+                    dn = drv_class.get(nl.uf.find(n)) if pad_clock_root(nl, n) else None
+                    if dn is not None:
+                        n = dn
                     break
                 sn, cls = pr
                 hops.append((sn, n, cls, n not in g.par))
