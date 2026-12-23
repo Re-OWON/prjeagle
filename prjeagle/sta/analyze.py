@@ -276,9 +276,10 @@ def main():
     delay_pads = {n for n, p in PRM.items() if pad_delay({"type": "PAD", "params": p})}
     ballchk = {n: (setup.pop((n, "ipad"), None), hold.pop((n, "ipad"), None)) for n in delay_pads}
 
-    # pad IO registers. TD's SDF has only their clock-pin PORT (ipclk / osclk; netlist pin clk) and the clock ->
-    # output IOPATH (ipclk -> diq = iol clk2q, osclk -> opad = ODDR clk2q + output buffer), no SETUP / HOLD: the checks come
-    # from TD's speed model (timinglib.json 'iol:' setup / hold arcs), max over rise / fall as the SDF max column.
+    # pad IO registers. From the SDF: their clock-pin PORT (ipclk / osclk; netlist pin clk) and the clock -> output IOPATH
+    # (ipclk -> diq = iol clk2q, osclk -> opad = ODDR clk2q + output buffer). TD's SDF also lists their SETUP / HOLD (do[k], ts,
+    # ipad), sta.sdf write does not (but for the ipad of a pad with a delay element): the checks come from TD's speed model
+    # (timinglib.json 'iol:' setup / hold arcs), max over rise / fall as the SDF max column, equal to or stricter than TD's lines.
     tl = A.timinglib or (os.path.join(A.db, "timing", "timinglib.json") if A.db else None)
     if not tl:
         raise SystemExit("analyze: give --db DB_DIR (or --timinglib FILE)")
