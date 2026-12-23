@@ -79,6 +79,13 @@ def load_checks(path):
     return out
 
 
+# HARD BLOCK RULE (one rule, two implementations: = uarch td_hard_block): the worst learned value is no bound for a type whose
+# internal registers move the delay by nanoseconds (DSP a / b SETUP 100 with input registers, 3663 without), so these types
+# get no configuration-free check and no configuration-free arc. What the fallback would have written is refused and counted
+# at level "refused": the cell is untimed there until its configuration is learned.
+HARD_BLOCKS = ("DSP", "FIFO", "EMB_32K", "BRAM")
+
+
 def fallback_ok(c, pin, outs_used):
     """The configuration-free check fallback only where a register captures the pin: slice LUT input
     a..e[k] needs FF k used with D from F / FX (REGk_SD; an FX register takes both halves), mi[k] needs FF k used with
@@ -757,6 +764,11 @@ def cmd_write(a):
                     fbk["REFUSED " + k] += 1
                     fbi[("refused", c["type"])].add(cn)
                     continue
+                if c["type"] in HARD_BLOCKS:
+                    istat["hard block arc refused (no learned configuration)"] += 1
+                    fbk["REFUSED " + k] += 1
+                    fbi[("refused", c["type"])].add(cn)
+                    continue
                 if "VCCIO" in c["params"]:   # the (type, pins) values are 3.3 V ones
                     raise SystemExit("sdf: no %s V table entry for %s %s -> %s (learn it from a TD-built design with that VCCIO)"
                                      % (c["params"]["VCCIO"], cn, i, o))
@@ -787,7 +799,12 @@ def cmd_write(a):
                             if v is not None:
                                 edge = "negedge" if neg else e_
                                 break
-                        if v is not None:
+                        if v is not None and not exact and c["type"] in HARD_BLOCKS:
+                            istat["hard block check refused (no learned configuration)"] += 1
+                            fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
+                            fbi[("refused", c["type"])].add(cn)
+                            fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
+                        elif v is not None:
                             chks.append('      (%s %s (%s %s) (%d:%d:%d))' % (kind, i, edge, clk, v[0], v[1], v[2]))
                             istat["checks"] += 1
                             if not exact:
@@ -815,7 +832,9 @@ def cmd_write(a):
         print("IOPATH fallback\t%d\t%s" % (n, k))
     # one line per (level, cell type): the number of cell INSTANCES that took the level (an instance with several arcs counts once);
     # levels: generic = (type, pins) value of no learned configuration, subset = a learned configuration with fewer settings,
-    # outreg = the OUTREG rule, refused = a clock arc not written, check = the configuration-free check fallback.
+    # outreg = the OUTREG rule, refused = a pad clock arc or a hard block's arc / check not written (HARD BLOCK RULE; the
+    # cell's configuration is in its CHK fallback cell / IOPATH fallback REFUSED lines), check = the configuration-free
+    # check fallback.
     # The marker line is always printed (a log without it comes from a STA without this count)
     print("FALLBACK instances counted\t%d cells" % len([1 for cn in nl.cells if cn in ours]))
     for (lv, t), cs in sorted(fbi.items()):
