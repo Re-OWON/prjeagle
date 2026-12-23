@@ -82,8 +82,10 @@ def load_checks(path):
 
 # HARD BLOCK RULE (one rule, two implementations: = uarch td_hard_block): the worst learned value is no bound for a type whose
 # internal registers move the delay by nanoseconds (DSP a / b SETUP 100 with input registers, 3663 without), so these types
-# get no configuration-free check and no configuration-free arc. What the fallback would have written is refused and counted
-# at level "refused": the cell is untimed there until its configuration is learned.
+# take the values of their exact key or none. What another key of the type has there is refused and counted at level "refused",
+# and so is a used output a learned key has no line for (TD lists the outputs its learned design used: EMB_32K dob[9]): the cell
+# is untimed there until its configuration is learned. An input with an arc to an output in the learned key is combinational
+# in that configuration, TD asks for no check there (DSP with INPUTREGA only: b -> p): not refused.
 HARD_BLOCKS = ("DSP", "FIFO", "EMB_32K", "BRAM")
 
 
@@ -629,30 +631,6 @@ def gen_worst(tab):
     return gen, gen_col, sub
 
 
-def outreg_side(o):
-    """'A' / 'B' for a doa[k] / dob[k] output, else '' (OUTREG RULE)"""
-    m = re.match(r"^do([ab])(\[\d+\])?$", o)
-    return m.group(1).upper() if m else ""
-
-
-def outreg_worst(tab):
-    """OUTREG RULE (one rule, two implementations: = uarch eg4.cc td_iop_outreg / td_cell_arc): a block RAM output whose
-    port runs its output register (doa with REGMODE_A = OUTREG, dob with REGMODE_B = OUTREG) and whose configuration
-    has no exact key takes the envelope (widen) of the learned OUTREG configurations of the same type and
-    pins, bit index collapsed (dob[*]); the subset / (type, pins) fallbacks mix in the NOREG arc (EMB_32K clkb -> dob
-    3970 ps vs 590 OUTREG, TD-built test design; TD timing library tarc_clk2qb_REGMODE_B_OUTREG).
-    Returns {"type|in|out[*]": value}."""
-    out = {}
-    for k, v in sorted(tab.items()):
-        ty, sig, i, o = k.split("\t")
-        side = outreg_side(o)
-        if not side or "REGMODE_%s=OUTREG" % side not in sig.split(";"):
-            continue
-        gk = "%s|%s|%s" % (ty, i, re.sub(r"\[\d+\]", "[*]", o))
-        out[gk] = widen(out.get(gk), v)
-    return out
-
-
 def cmd_write(a):
     arch, tg, nl = load_decode(a.decoded)
     lib = T.load(DB)
@@ -665,7 +643,6 @@ def cmd_write(a):
     checks = load_checks(a.checks) if a.checks else {}
     chk_has, chk_gen = check_worst(checks)
     gen, gen_col, sub = gen_worst(tab)
-    oreg = outreg_worst(tab)
     net = open(a.netlist).read()
     ours = {}
     for m in re.finditer(r'\n  (EG_PHY_\w+|EG_LOGIC_\w+)(\s*#\(.*?\))?\s*\n\s*(\S+) \((.*?)\);', net, re.S):
@@ -738,11 +715,11 @@ def cmd_write(a):
             if k in tab:
                 v = tab[k]
                 istat["exact configuration"] += 1
-            elif outreg_side(o) and str(c["params"].get("REGMODE_" + outreg_side(o), "")).strip() == "OUTREG" and \
-                    "%s|%s|%s" % (c["type"], i, re.sub(r"\[\d+\]", "[*]", o)) in oreg:
-                v = oreg["%s|%s|%s" % (c["type"], i, re.sub(r"\[\d+\]", "[*]", o))]   # OUTREG RULE (outreg_worst)
-                istat["OUTREG configuration"] += 1
-                fbi[("outreg", c["type"])].add(cn)
+            elif c["type"] in HARD_BLOCKS:   # exact key or no arc
+                istat["hard block arc refused (no learned configuration)"] += 1
+                fbk["REFUSED " + k] += 1
+                fbi[("refused", c["type"])].add(cn)
+                continue
             elif any(e <= full and vcc(e) == vcc(full) for e, _ in sub.get((c["type"], i, o), [])):
                 # configuration not learned exactly: the envelope (widen) of the learned ones whose settings the cell all
                 # has (= uarch td_cell_arc; e.g. LVCMOS18 OUT + SRMODE=ASYNC -> stock key); e_ = the one with most settings
@@ -776,11 +753,6 @@ def cmd_write(a):
                     fbk["REFUSED " + k] += 1
                     fbi[("refused", c["type"])].add(cn)
                     continue
-                if c["type"] in HARD_BLOCKS:
-                    istat["hard block arc refused (no learned configuration)"] += 1
-                    fbk["REFUSED " + k] += 1
-                    fbi[("refused", c["type"])].add(cn)
-                    continue
                 if "VCCIO" in c["params"]:   # the (type, pins) values are 3.3 V ones
                     raise SystemExit("sdf: no %s V table entry for %s %s -> %s (learn it from a TD-built design with that VCCIO)"
                                      % (c["params"]["VCCIO"], cn, i, o))
@@ -789,15 +761,21 @@ def cmd_write(a):
                 fbk[k] += 1
                 fbi[("generic", c["type"])].add(cn)
             iops.append('      (IOPATH %s %s (%d:%d:%d))' % (i, o, v[0], v[1], v[2]))
+        if c["type"] in HARD_BLOCKS:   # used outputs without an arc in the learned key (key not learned: in any key of the type)
+            for o in sorted(outs_used - {padpin} - {o_ for _, o_ in cand}):
+                istat["hard block output refused (no learned arc)"] += 1
+                fbk["REFUSED %s\t%s\t*\t%s" % (c["type"], sig, o)] += 1
+                fbi[("refused", c["type"])].add(cn)
         # TD's SETUP / HOLD checks for the routed inputs (CHECKS table, full configuration)
         chks = []
         if checks:
             sigc0 = signature_checks(c)
+            comb = {i_ for i_, _ in pairs.get((c["type"], sig), ())} if c["type"] in HARD_BLOCKS else set()
             for kind in ("SETUP", "HOLD"):
                 for i in sorted(ins):
                     sigc = latch_sig(c["type"], sigc0, i, chk_has)
                     exact = (c["type"], sigc, i) in chk_has
-                    if not exact and not fallback_ok(c, i, outs_used):
+                    if not exact and (i in comb or not fallback_ok(c, i, outs_used)):
                         continue
                     # capture edge: TD writes (negedge clk) for CLKMUX=INV registers (TD-built test design;
                     # latches alike (TD times a latch as a register on its CLKMUX edge, TD-built test design
@@ -844,9 +822,9 @@ def cmd_write(a):
         print("IOPATH fallback\t%d\t%s" % (n, k))
     # one line per (level, cell type): the number of cell INSTANCES that took the level (an instance with several arcs counts once);
     # levels: generic = (type, pins) value of no learned configuration, subset = a learned configuration with fewer settings,
-    # outreg = the OUTREG rule, refused = a pad clock arc or a hard block's arc / check not written (HARD BLOCK RULE; the
-    # cell's configuration is in its CHK fallback cell / IOPATH fallback REFUSED lines), check = the configuration-free
-    # check fallback.
+    # refused = a pad clock arc or a hard block's arc / check not written, or a used hard block output without any arc in the
+    # table (HARD BLOCK RULE; the cell's configuration is in its CHK fallback cell / IOPATH fallback REFUSED lines), check =
+    # the configuration-free check fallback.
     # The marker line is always printed (a log without it comes from a STA without this count)
     print("FALLBACK instances counted\t%d cells" % len([1 for cn in nl.cells if cn in ours]))
     for (lv, t), cs in sorted(fbi.items()):

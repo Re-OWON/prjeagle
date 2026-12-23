@@ -6,8 +6,7 @@ Usage: python -m prjeagle.sta.analyze --db DB_DIR NETLIST.v DESIGN.sdf --clock N
 (NETLIST.v from prjeagle.verilog, DESIGN.sdf from prjeagle.sta.sdf write; --db gives timing/timinglib.json.)
 For each register-to-register path launched and captured by the same clock net (slice clk -> q, BRAM clka/clkb ->
 doa/dob, MULT18 clk -> p), through LUT / carry / fx arcs:
-  (BRAM clk -> do = the SDF IOPATH; a port with REGMODE_A/B = OUTREG gets its output-register value there, prjeagle.sta.sdf
-  OUTREG RULE: EMB_32K clkb -> dob 590 ps vs NOREG 3970)
+  (BRAM clk -> do = the SDF IOPATH of the cell's own learned configuration; prjeagle.sta.sdf HARD BLOCK RULE)
   arrival(sink pin) = clk arrival at launch clk pin (its PORT: the clock tree) + clk->out + sum(PORT + IOPATH)
   slack = period + clk arrival at the capture clk pin - SETUP(pin) - arrival
 Max delays throughout (slow corner, as TD's report). Combinational loops (latches) are cut (visited set).
