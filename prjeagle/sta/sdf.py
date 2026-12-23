@@ -659,6 +659,7 @@ def cmd_write(a):
     istat = collections.Counter()
     fbk = collections.Counter()   # which (type, signature, in, out) took the (type, pins) fallback
     fbc = {}   # one cell per check-fallback signature (a design to build with TD)
+    fbi = collections.defaultdict(set)   # (level, cell type) -> instances that took that level (FALLBACK instances lines)
     lines = ['(DELAYFILE', '  (SDFVERSION "3.0")', '  (DESIGN "%s")' % os.path.basename(a.netlist),
              '  (VENDOR "prjeagle.sta.sdf (TD TimingLib model)")', '  (DIVIDER .)', '  (TIMESCALE 1 ps)']
     for cn, c in sorted(nl.cells.items()):
@@ -715,6 +716,7 @@ def cmd_write(a):
                     "%s|%s|%s" % (c["type"], i, re.sub(r"\[\d+\]", "[*]", o)) in oreg:
                 v = oreg["%s|%s|%s" % (c["type"], i, re.sub(r"\[\d+\]", "[*]", o))]   # OUTREG RULE (outreg_worst)
                 istat["OUTREG configuration"] += 1
+                fbi[("outreg", c["type"])].add(cn)
             elif any(e <= full and vcc(e) == vcc(full) for e, _ in sub.get((c["type"], i, o), [])):
                 # configuration not learned exactly: the learned one whose settings the cell all has, most
                 # settings, first in key order (= uarch td_cell_arc; e.g. LVCMOS18 OUT + SRMODE=ASYNC -> stock key)
@@ -726,8 +728,10 @@ def cmd_write(a):
                     # irrelevant) can be 1.3 ns optimistic (see below): not written -> prjeagle.sta.analyze IOREG VOID
                     istat["PAD clock arc refused (subset lacks %s)" % "/".join(miss)] += 1
                     fbk["REFUSED " + k] += 1
+                    fbi[("refused", c["type"])].add(cn)
                     continue
                 istat["subset configuration"] += 1
+                fbi[("subset", c["type"])].add(cn)
             else:
                 gk = "%s|%s|%s" % (c["type"], i, o)
                 gtab = gen
@@ -741,6 +745,7 @@ def cmd_write(a):
                     # (osclk -> opad 3379 vs TD 4684): not written -> prjeagle.sta.analyze IOREG VOID (learn the configuration)
                     istat["PAD clock arc refused (no learned configuration)"] += 1
                     fbk["REFUSED " + k] += 1
+                    fbi[("refused", c["type"])].add(cn)
                     continue
                 if "VCCIO" in c["params"]:   # the (type, pins) values are 3.3 V ones
                     raise SystemExit("sdf: no %s V table entry for %s %s -> %s (learn it from a TD-built design with that VCCIO)"
@@ -748,6 +753,7 @@ def cmd_write(a):
                 v = gtab[gk]
                 istat["fallback (type, pins)"] += 1
                 fbk[k] += 1
+                fbi[("generic", c["type"])].add(cn)
             iops.append('      (IOPATH %s %s (%d:%d:%d))' % (i, o, v[0], v[1], v[2]))
         # TD's SETUP / HOLD checks for the routed inputs (CHECKS table, full configuration)
         chks = []
@@ -777,6 +783,7 @@ def cmd_write(a):
                             if not exact:
                                 istat["checks fallback"] += 1
                                 fbk["CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
+                                fbi[("check", c["type"])].add(cn)
                                 fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
         if not body and not iops and not chks:
             continue
@@ -796,6 +803,13 @@ def cmd_write(a):
     print("\n".join(msg))
     for k, n in fbk.most_common():
         print("IOPATH fallback\t%d\t%s" % (n, k))
+    # one line per (level, cell type): the number of cell INSTANCES that took the level (an instance with several arcs counts once);
+    # levels: generic = (type, pins) value of no learned configuration, subset = a learned configuration with fewer settings,
+    # outreg = the OUTREG rule, refused = a clock arc not written, check = the configuration-free check fallback.
+    # The marker line is always printed (a log without it comes from a STA without this count)
+    print("FALLBACK instances counted\t%d cells" % len([1 for cn in nl.cells if cn in ours]))
+    for (lv, t), cs in sorted(fbi.items()):
+        print("FALLBACK instances\t%s\t%s\t%d" % (lv, t, len(cs)))
     for (t, sg), (cn, prm, ins_, outs_) in sorted(fbc.items()):
         print("CHK fallback cell\t%s\t%s\t%s\t%s\t%s\t%s" % (t, sg, cn, json.dumps(prm, sort_keys=True), " ".join(ins_),
                                                            " ".join(outs_)))
