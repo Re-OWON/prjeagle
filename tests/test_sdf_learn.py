@@ -1,6 +1,7 @@
 """prjeagle.sta.sdf learn: a key that gets two values keeps the worst one, in any cell order and any --merge order.
 Pads with a delay element: the INDEL / OUTDEL value is decoded, is part of the key, and is refused without an exact key."""
 import argparse
+import collections
 import contextlib
 import io
 import json
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from prjeagle import bitgen
+from prjeagle import bitgen, verilog
 from prjeagle.netlist import pad_delay_params
 from prjeagle.sta import analyze, sdf
 
@@ -152,10 +153,34 @@ class PadDelayDecode(unittest.TestCase):
         oddr = dict(PLAIN_OUT, DO_DFFMODE="FF", ODDRMODE="DDRX1")
         self.assertEqual(self.decode(outdel(oddr, 1)), outdel(oddr, 1))     # behind a register the FIXDEL bit exists
 
+    def test_short_digit_string_is_decimal(self):
+        # "10" and "11" are binary strings to param_int; as a delay value they are ten and eleven. 32 digits stay yosys JSON binary.
+        bits = lambda t: sorted(int(x.rsplit(",", 1)[1].rstrip(")")) for x in t if x.startswith("MEMORY(IOL0,INDEL,"))
+        for s, v in (("10", 10), ("11", 11), ("1", 1), ("13", 13), (format(10, "032b"), 10), (10, 10)):
+            par = dict(PLAIN_IN, INDELMUX="FIXDEL", INDEL=s)
+            self.assertEqual(bits(bitgen.delay_terms("IOL0", par, "pad")), [i for i in range(5) if (v - 1) >> i & 1], s)
+
     def test_pad_without_delay_is_unchanged(self):
         for par in (PLAIN_IN, PLAIN_OUT, IDDR):
             self.assertEqual(pad_delay_params(par, {}), {})
             self.assertFalse(sdf.pad_delay({"type": "PAD", "params": par}))
+
+
+class PadDelayInferIo(unittest.TestCase):
+    def test_delay_pad_is_refused_under_infer_io(self):
+        w = verilog.Writer.__new__(verilog.Writer)
+        w.top = {"pad": ("p", "A1", "IN")}
+        with self.assertRaises(SystemExit) as r:
+            w.infer_pad("pad", {"params": dict(indel(PLAIN_IN, 3))})
+        self.assertIn("INDEL", str(r.exception))
+        with self.assertRaises(SystemExit):
+            w.infer_pad("pad", {"params": dict(outdel(PLAIN_OUT, 2))})
+        with self.assertRaises(SystemExit):
+            w.infer_pad("pad", {"params": dict(PLAIN_IN, INDEL="2")})     # a field without its mux
+        w.stats = collections.Counter()
+        w.net = lambda cell, port: None
+        w.nc = set()
+        self.assertEqual(w.infer_pad("pad", {"params": dict(PLAIN_IN, INDELMUX="NODEL", INDEL="0")}), [])
 
 
 class PadDelayWrite(unittest.TestCase):

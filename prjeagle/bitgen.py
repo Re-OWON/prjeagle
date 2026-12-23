@@ -153,6 +153,16 @@ DELAY_MAX = {"INDEL": 31, "OUTDEL": 3}   # pad delay fields (TD oracle: field bi
 DELAY_SHAPE = {"INDEL": ("IN", "IN_DFFMODE", "IDDRMODE"), "OUTDEL": ("OUT", "DO_DFFMODE", "ODDRMODE")}
 
 
+def delay_int(v):
+    """INDEL / OUTDEL value: a string of 32 binary digits is the yosys JSON number (MSB first), any other string is decimal
+    ("10" is ten, not binary two; a short bit string cannot be told from a decimal number)."""
+    if isinstance(v, str):
+        v = v.strip()
+        if not re.fullmatch(r"[01xz]{32}", v):
+            return int(v, 10) if re.fullmatch(r"[0-9]+", v) else param_int(v)
+    return param_int(v)
+
+
 def delay_terms(tok, par, cname):
     """INDELMUX / OUTDELMUX FIXDEL + INDEL 1..31 / OUTDEL 1..3 -> terms of IOL site tok. TD oracle: INDEL v sets
     MEMORY(IOL<k>,INDEL,i) for the bits of v - 1 (1 -> none, 13 -> 2,3, 31 -> 1..4), OUTDEL the same (3 -> 1); the
@@ -162,9 +172,9 @@ def delay_terms(tok, par, cname):
     out = []
     for k, top in DELAY_MAX.items():
         mux = param_str(par.get(k + "MUX", "NODEL"))
-        if mux == "NODEL" and param_int(par.get(k, 0)) == 0:
+        if mux == "NODEL" and delay_int(par.get(k, 0)) == 0:
             continue
-        val = param_int(par.get(k, 0))
+        val = delay_int(par.get(k, 0))
         if mux != "FIXDEL" or not 1 <= val <= top:
             raise SystemExit("bitgen: pad %s %sMUX %s %s %d: only FIXDEL with 1..%d is TD-seen (oracle)"
                              % (cname, k, mux, k, val, top))

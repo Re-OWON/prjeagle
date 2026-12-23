@@ -265,8 +265,12 @@ class Writer:
     def infer_pad(self, cell, c):
         """IO as plain ports (+ EG_LOGIC_IDDR/ODDR) so TD infers the pads and honours LOCATION.
         TD ignores pin constraints on instantiated EG_PHY_PAD cells."""
-        top, ball, mode = self.top[cell]
         p = c["params"]
+        for k in ("INDEL", "OUTDEL"):
+            if p.get(k + "MUX", "NODEL") != "NODEL" or str(p.get(k, 0)) != "0":
+                raise SystemExit("verilog: %s %s %s %s: the inferred pad (--infer-io) has no delay element, TD would build a pad "
+                                 "without it; write the instantiated pad form" % (cell, k + "MUX", p.get(k + "MUX", "NODEL"), p.get(k, 0)))
+        top, ball, mode = self.top[cell]
         ovr = getattr(self, "_drv_override", {})
         n = lambda port: ovr.get((cell, port)) or self.net(cell, port)
         L = []
