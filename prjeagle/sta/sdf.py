@@ -570,8 +570,9 @@ def cmd_learn(a):
 
 def check_worst(checks):
     """Fallback for a configuration without a check for a routed input (TD lists checks only for the inputs its learned
-    design routed): worst case per (type, kind, pin, clock) = the largest non-zero max column over all learned keys
+    design routed): worst case per (type, kind, pin, clock) = the largest max column over all learned keys
     (max setup, max hold), independent of key order -- the uarch's timing rule, so nextpnr's STA and this SDF see the same endpoints.
+    A learned 0 is a check like any other (EMB_32K: every hold is 0) and larger than a negative hold.
     Returns (chk_has {(type, sig, pin)}, chk_gen {(type, kind, pin, clk)[+ relkey] -> triple})."""
     chk_has = set()
     chk_gen = {}
@@ -579,7 +580,7 @@ def check_worst(checks):
         ty_, sig_, kind_, pin_, clk_ = k.split("\t")
         chk_has.add((ty_, sig_, pin_))
         for g in ((ty_, kind_, pin_, clk_), (ty_, kind_, pin_, clk_, relkey(pin_, sig_))):   # second level: relkey
-            if checks[k][2] != 0 and (g not in chk_gen or checks[k][2] > chk_gen[g][2]):
+            if g not in chk_gen or checks[k][2] > chk_gen[g][2]:
                 chk_gen[g] = checks[k]
     return chk_has, chk_gen
 
