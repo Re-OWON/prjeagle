@@ -115,10 +115,12 @@ def fallback_ok(c, pin, outs_used):
     if str(c["params"].get("MODE", "")).strip() == "RAMW":     # RAM write port: inputs = RAM address / data
         return True
     k = int(m.group(2))
-    if "q[%d]" % k not in outs_used:
-        return False
     sd = [str(c["params"].get("REG%d_SD" % j, "")).strip() for j in (0, 1)]
     fx = "FX" in sd
+    if "q[%d]" % k not in outs_used:
+        # an FX register takes both halves: its inputs of the other half are captured too while the FX register's own q is used
+        # (TD, t_cov2: REG0_SD=FX, q[1] unused: SETUP / HOLD a[1] b[1] c[1] d[1] present)
+        return any(sd[j] == "FX" and "q[%d]" % j in outs_used for j in (0, 1))
     return (sd[k] in ("F", "FX") or fx) if m.group(1) != "mi" else (sd[k] == "" or fx)
 
 

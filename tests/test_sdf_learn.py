@@ -279,6 +279,44 @@ class NegedgeFallback(unittest.TestCase):
         self.assertIn("(HOLD sr (negedge clk) (-55:-55:-55))", self.write(REG0_SD="Y", CLKMUX="INV"))
 
 
+class FxAndHardBlockChecks(unittest.TestCase):
+    """STA-CHK-SILENT: a check of a cell is never dropped without a line in the log"""
+
+    def write(self, ty, par, ins, outs, chk):
+        """one `write` run on a fake cell of type ty with routed inputs ins and used outputs outs -> (SDF text, log)"""
+        pins = {k: ((k,), "in") for k in ins}
+        pins.update({k: ((k,), "out") for k in outs})
+        c = {"type": ty, "tile": "x1y1", "params": par, "mem": {}, "pins": pins}
+        nl = mock.Mock(cells={"x1y1_s2": c}, nets={(n,): {"sinks": [1], "drivers": [("cell",)]} for n in list(ins) + list(outs)})
+        nl.uf.find = lambda n: n
+        with tempfile.TemporaryDirectory(prefix="prjeagle-test-") as d:
+            f = lambda n: os.path.join(d, n)
+            for n, t in (("iop", "{}"), ("chk", json.dumps(chk)),
+                         ("v", "\n  %s #(.X(1))\n    x1y1_s2 (.a(a));\n" % sdf.TYPES[ty])):
+                with open(f(n), "w") as h:
+                    h.write(t)
+            a = argparse.Namespace(decoded="-", clktree=None, adc=None, iop=f("iop"), checks=f("chk"), netlist=f("v"), o=f("o.sdf"), report=None)
+            ports = {("x1y1_s2", p): (1, 2, []) for p in ins}
+            buf = io.StringIO()
+            with mock.patch.object(sdf, "load_decode", return_value=(None, None, nl)), mock.patch.object(sdf.T, "load", return_value=None), \
+                    mock.patch.object(sdf, "route_ports", return_value=(ports, {}, {})), contextlib.redirect_stdout(buf):
+                sdf.cmd_write(a)
+            with open(a.o) as h:
+                return h.read(), buf.getvalue()
+
+    def test_fx_register_takes_the_other_half(self):
+        # TD t_cov2: REG0_SD=FX, q[1] unused: SETUP / HOLD a[1] present (learned key of another configuration: the fallback)
+        chk = {"MSLICE\tREG0_SD=X\tSETUP\ta[1]\tposedge clk": [848] * 3, "MSLICE\tREG0_SD=X\tHOLD\ta[1]\tposedge clk": [-570] * 3}
+        par = {"REG0_SD": "FX", "REG1_SD": ""}
+        fb = lambda p, q, pin="a[1]": sdf.fallback_ok({"type": "MSLICE", "params": p}, pin, q)
+        self.assertTrue(fb(par, {"q[0]"}))
+        self.assertFalse(fb(par, set()))                    # the FX register's own q unused
+        self.assertFalse(fb({"REG0_SD": "F"}, {"q[0]"}))    # no FX register
+        text, log = self.write("MSLICE", par, ["a[1]", "clk"], ["q[0]"], chk)
+        self.assertIn("(SETUP a[1] (posedge clk) (848:848:848))", text)
+        self.assertIn("(HOLD a[1] (posedge clk) (-570:-570:-570))", text)
+
+
 class PadDelayAnalyze(unittest.TestCase):
     LIB = {"iol:tarc_IBI_LVCMOS33:INPUTPIN:ipad:di": [1147, 1195, 1175, 1224], analyze.IDFF_SU: [-198, -206, -170, -177],
            analyze.IDFF_HD: [171, 178, 199, 207]}
