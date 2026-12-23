@@ -692,8 +692,9 @@ def cmd_write(a):
         # last fco), but the head's half 0 (the nextpnr ADD_CARRY legalisation) has propagate = LUT0 bits 12..15 all 0, so the
         # carry out is the generate term and fci reaches no output while half 0's sum f[0] is unused and unregistered (HYPOTHESIS:
         # fco = p ? fci : g, the legalisation encoding); without this, worst paths crossed two
-        # adders this way
-        head = (c["type"] in ("MSLICE", "LSLICE") and not c.get("mem", {}).get("LUT0", 0) & 0xF000
+        # adders this way. The LUT of half 0's f[0] sum is LUT0 in an MSLICE, LUTF0 in an LSLICE (all 0 = not in mem)
+        lut0 = c.get("mem", {}).get("LUTF0" if c["type"] == "LSLICE" else "LUT0", 0)
+        head = (c["type"] in ("MSLICE", "LSLICE") and not lut0 & 0xF000
                 and not os.environ.get("PRJEAGLE_SDF_NEG_FCIHEAD")     # negative test: the false fci arcs come back
                 and "f[0]" not in outs_used
                 and not ("q[0]" in outs_used and str(c["params"].get("REG0_SD", "")).strip() == "F"))
