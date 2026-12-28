@@ -43,7 +43,9 @@ prefix delays for the hold pass. `cmp` compares an SDF with TD's SDF of the same
 
 Setup (and, with `--clktree`, hold / removal) analysis between registers of the same clock net, IO registers and
 RAM / multiplier arcs, with TD's model, max delays. A check that cannot be judged is reported as VOID and the run
-exits 3. `--db` supplies `timing/timinglib.json` (pad IO-register setup / hold, IDDR ball arcs), or pass `--timinglib FILE`.
+exits 3. A register input that no clock launches into (an asynchronous input, a PLL lock) has no row and does not change
+the exit code; `UNJUDGED: <n> endpoints with no launch in any clock (first: ...)` counts them (constant inputs are left out).
+An input launched only by another clock is not in that count: see `--cross`. `--db` supplies `timing/timinglib.json` (pad IO-register setup / hold, IDDR ball arcs), or pass `--timinglib FILE`.
 
 ## prjeagle.sta.compare
 

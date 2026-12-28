@@ -11,6 +11,8 @@ doa/dob, MULT18 clk -> p), through LUT / carry / fx arcs:
   slack = period + clk arrival at the capture clk pin - SETUP(pin) - arrival
 Max delays throughout (slow corner, as TD's report). Combinational loops (latches) are cut (visited set).
 VOID = a check that cannot be judged (missing SDF arc / clock / data): reported and the run exits 3, never PASS.
+UNJUDGED = the register inputs on the --clock nets that no clock launches into (an asynchronous input, a PLL lock): no
+row, no verdict and no change of the exit code; one line with their count and the first names (not in an --io run).
 TD-built test design = a design built with TD and decoded, the reference for a rule.
 """
 import argparse
@@ -118,6 +120,47 @@ def arrival(net, dom):
     busy.discard(key)
     memo[key] = best
     return best
+
+
+def pin_net(inst, pin):
+    """the net on a cell pin given as in the SDF (a[1], ce); None if constant or open"""
+    base, _, bit = pin.rstrip("]").partition("[")
+    el, k = cells[inst][1].get(base, []), int(bit or 0)
+    return el[k] if k < len(el) and isnet(el[k]) else None
+
+
+def unlaunched(net):
+    """True if net can change but no register clocked by any net launches into it, by the launch rules of arrival().
+    A net made of constants only (LUTs without a net input) cannot change: False."""
+    state = {}          # net -> True while its own cone is walked: met again = a combinational loop, which can change
+    changes = False
+
+    def launched(n):
+        nonlocal changes
+        if n in state:
+            changes |= state[n]
+            return False
+        state[n] = True
+        inst, op = drv.get(n, (None, ""))
+        base = op.split("[")[0]
+        if base in REGOUT:
+            timed_only = cells[inst][0] in HB_TYPES + ("EG_PHY_PAD",)      # no launch without the clock IOPATH
+            cps = [i for i in iop.get((inst, op), ()) if i in CLKPINS] or ([] if timed_only else [REGOUT[base]])
+            if any(clknet(inst, cp) and (inst, cp) not in IOREG_VOID for cp in cps):
+                return True
+            changes = True
+        elif base in ("f", "fx", "fco"):
+            arcs = iop.get((inst, op), ())
+            if any(src and launched(src) for src in (pin_net(inst, ip) for ip in arcs)):
+                return True
+            if not arcs and any(pin_net(inst, p + op[len(base):]) for p in "abcde"):
+                changes = True      # nets into a LUT without any IOPATH: arrival() ends here
+        else:
+            changes = True
+        state[n] = False
+        return False
+
+    return not launched(net) and changes
 
 
 def path(net, dom):
@@ -534,6 +577,7 @@ def main():
                 k += 1
             P0[net] = (max(pf[k - 1][1] for pf in pfs), min(pf[k - 1][2] for pf in pfs)) if k else (0, 0)
 
+    unjudged = set()   # (instance, pin) no clock launches into, from the setup and the hold loop
     rows = []
     for spec in A.clock:
         dom, mhz = spec.split("=")
@@ -546,6 +590,8 @@ def main():
             k = int(p[p.index("[") + 1:-1]) if "[" in p else 0
             if k >= len(el) or not isnet(el[k]):
                 continue
+            if unlaunched(el[k]):
+                unjudged.add((inst, p))
             # per launch edge: same edge as the capture register -> T, opposite edge -> T / 2
             for fl in (False, True):
                 a, _ = arrival(el[k], (dom, fl))
@@ -624,6 +670,8 @@ def main():
             k = int(p[p.index("[") + 1:-1]) if "[" in p else 0
             if k >= len(el) or not isnet(el[k]):
                 continue
+            if unlaunched(el[k]):
+                unjudged.add((inst, p))
             for fl in (False, True):
                 a, li = arrmin(el[k], (dom, fl))
                 if a > 1e17 or (cells[inst][0] != "EG_PHY_PAD" and cells[li][0] != "EG_PHY_PAD"):
@@ -663,6 +711,8 @@ def main():
     HOLD_FAIL = sum(1 for x in hrows if x[0] < 0)
     print("LOOP cuts (IOL hold min arrival): %d on %d nets%s" % (sum(MLOOPN.values()), len(MLOOPN),
           (": " + " ".join("%s:%d" % x for x in MLOOPN.most_common(8))) if MLOOPN else ""))
+    print("UNJUDGED: %d endpoints with no launch in any clock%s" % (len(unjudged),
+          " (first: %s)" % " ".join("%s.%s" % x for x in sorted(unjudged)[:6]) if unjudged else ""))
     for spec in A.cross:                                    # untimed cross-clock paths, e.g. TDC ps -> ut_core
         ld, cd = spec.split("=")
         for (inst, p), (cp, su) in sorted(setup.items()):
