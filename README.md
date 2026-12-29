@@ -66,8 +66,11 @@ The tests use a small synthetic database (timing library, chipdb meta with `pip_
 ## Chip database
 
 The chip database is built locally by the user from their own Anlogic TD 5.0.3
-installation. No vendor-derived data is distributed in this repository: no
-TD files, no `.bba` or `.bin` files, no vendor macro libraries.
+installation. This repository holds no file of that installation: no TD
+files, no `.bba` or `.bin` files, no vendor macro libraries. Two timing tables
+are in it, `eg4_iopath.json` and `eg4_checks.json` in `prjeagle/data/eg4x20/`:
+cell delays and setup / hold limits, learned from the output of TD 5.0.3 on our
+own test designs (`PROVENANCE.txt` there).
 `scripts/check-no-vendor.sh` checks a commit range (or the staged changes)
 for such files and is meant to run as a pre-push hook.
 
@@ -96,8 +99,8 @@ and pass the files to the bitstream generator in place of `-`. Keep them out of 
 `prjeagle.sta.sdf` annotates it with the delays of the routing in the bitstream, `prjeagle.sta.analyze` runs
 setup / hold analysis on it and `prjeagle.sta.compare` compares the result with nextpnr's endpoint dump.
 See [docs/gate-level-sta.md](docs/gate-level-sta.md). The board-specific inputs (pin file, top module name, PLL
-input clocks, clocks to analyse) are arguments; the IOPATH / checks tables of `prjeagle.sta.sdf` are learned from a
-TD-built design's SDF and stay local like the preload files.
+input clocks, clocks to analyse) are arguments; the IOPATH / checks tables of `prjeagle.sta.sdf` are the two
+files in `prjeagle/data/eg4x20/`.
 
 ## License
 

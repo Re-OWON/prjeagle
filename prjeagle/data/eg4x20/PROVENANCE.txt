@@ -1,0 +1,6 @@
+eg4_iopath.json   cell delays (IOPATH) per cell type, configuration and pin pair, 2921 keys
+eg4_checks.json   setup and hold limits per cell type, configuration and pin pair, 6156 keys
+
+Learned from the output of Anlogic TD 5.0.3 (SDF files) on our own test designs on 2026-12-23 by
+toolchain/timingdata.sh of the firmware repository.
+Designs (toolchain/nextpnr_eg4/timing/designs): slice lut6 bram sp8k dsp mem io
