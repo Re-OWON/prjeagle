@@ -39,7 +39,10 @@ Rules (ERROR = certainly broken on silicon, WARNING = suspicious, INFO = noted, 
   R7  ERROR   decoder anomaly "iol iogclk without its gclk_to_io / iospine enable" (IO-register clock through a
               bit-less join: no clock on silicon, black screen); decoder anomaly "pibtest differs" (a block CE / SR
               constant of the decode != the pib PIBTEST value); decoder anomaly "clock tile without pip group" (the tile
-              loses all its arcs, so R9, R10 and R11 do not see a clock that passes it).
+              loses all its arcs, so R9, R10 and R11 do not see a clock that passes it); decoder anomaly "IO clock in use
+              without a source" (an IO clock line with a load in an IO pad tile or the clock divider of its bank, and neither
+              a CLKI nor a BRIDGE term in the IO clock tile of the bank: not set, or fed from the fabric, an arc without a
+              config bit). A line used only by the other bank of its pair (BRIDGE) or as PLL feedback is not seen.
   R8  (uarch only) new LUT4 / DFF in a whole-slice cell's slice without a free half / with differing settings.
   R9  ERROR   EMB32K clka / clkb fed by local fabric routing (tile clk0 / clk1 <- local*) instead of the global
               clock network: silicon tests si8 / si10 vs si11: writes and OUTREG clock, the read latch
@@ -59,6 +62,8 @@ Rules (ERROR = certainly broken on silicon, WARNING = suspicious, INFO = noted, 
       INFO    a data net with several entries, each fed by the driver over fabric: ordinary paths of the timing
               analysis (no silicon evidence).
               One entry plus clk0/1 -> fabric exits is fine (data route-throughs, e.g. an EXMC data pin).
+              The INFO line asks for one check on hardware: in the first image that has it, the block of the named net is
+              checked on the chip and the result recorded, before a second image with such a line is used.
   R12 ERROR   MBOOT with ADDR_SOURCE_SEL DYNAMIC and any of the 8 dynamic_addr pins (PIB x0y70 D7 C7 B7 A7 C6 B6 A6 D6)
               without an arc (no GND, no net): an open pin floats high, so a constant-0 address bit that the
               build dropped (a GND_DRV cell skipped by the bitgen) makes the reload address wrong (RELOAD-B review F1/D3).
