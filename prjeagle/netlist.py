@@ -380,6 +380,24 @@ class Netlist:
                 self.uf.union(rnode(x, y, dst), sn)
                 self.arcs.append((n, m.group(1), m.group(2), rnode(x, y, dst)))
 
+    def check_ioclk_sources(self):
+        """An IO clock line in use, by an IO pad tile or the clock divider of its bank, without a source in the IO clock
+        tile of the bank. CLKI<k> <- PIBCLKSWI<k> (from the fabric) has no config bit and cannot be told from an unset mux.
+        ARCVAL(BRIDGE<k>,CLKI<k>) is the source from the other bank of the pair; that line is not followed further."""
+        loads = collections.Counter()
+        for n, _, src, _ in self.arcs:
+            m = re.match(r"IOCLKBKCLKO(\d)$", src.upper())
+            if m:
+                loads[self.iol_bank(n), int(m.group(1))] += 1
+        for c in self.cells.values():
+            if c["type"] == "CLKDIV":
+                loads[tuple(int(i) for i in re.findall(r"\d", c["pins"]["clki"][0][1]))] += 1
+        sourced = {(int(d["type"][8:]), int(m.group(1))) for d in self.dec.values() if d["type"].startswith("ioclk_bk")
+                   for t in d["terms"] for m in [re.match(r"ARCVAL\((?:CLKI|BRIDGE)(\d),", t)] if m}
+        for (bank, line), count in loads.items():
+            if (bank, line) not in sourced:
+                self.anomalies["IO clock in use without a source: bank %d line %d" % (bank, line)] += count
+
     # ---------- clock-network cells ----------
     def arc_bits(self, ty):
         """ARCVAL (dst, src) -> set of bit entries whose expression names it positively (bit db of a tile type)."""
@@ -692,6 +710,7 @@ class Netlist:
         if self.pads:
             self.add_pad_clocks(self.pads)
         self.add_iol_clock_muxes()
+        self.check_ioclk_sources()
         nets = collections.defaultdict(lambda: {"drivers": [], "sinks": []})
         for cell, c in self.cells.items():
             for port, (node, d) in c["pins"].items():

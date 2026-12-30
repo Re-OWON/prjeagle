@@ -342,6 +342,10 @@ def r7_anomalies(F, anomalies):
     if lost:
         F.add("R7", ERROR, "clock tile(s) the decoder cannot match to the routing architecture: their arcs are lost, R9, R10 and "
               "R11 do not see them", lost)
+    dark = sorted(k for k in anomalies if k.startswith("IO clock in use without a source"))
+    if dark:
+        F.add("R7", ERROR, "IO clock line(s) with loads and no source in the decode: not set, or fed from the fabric, which has no "
+              "config bit", dark)
 
 
 def check_decoded(nl_dir, cfg2=None, anomalies=None, ref_dir=None, tiles=None):
