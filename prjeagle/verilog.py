@@ -24,7 +24,7 @@ import os
 import re
 import sys
 
-from . import chipfacts, padtable
+from . import chipfacts, diffpads, padtable
 
 PRIM = {"MSLICE": "EG_PHY_MSLICE", "LSLICE": "EG_PHY_LSLICE", "PAD": "EG_PHY_PAD", "BRAM": "EG_PHY_BRAM",
         "FIFO": "EG_PHY_FIFO", "EMB_32K": "EG_PHY_BRAM32K", "DSP": "EG_PHY_MULT18", "PLL": "EG_PHY_PLL",
@@ -129,17 +129,22 @@ class Writer:
             for c, p in n["drivers"] + n["sinks"]:
                 self.pin_net[(c, p)] = nid
         self.top = {}
-        ball = {}
+        ball, padrow = {}, {}
         for p in pads:
             m = re.match(r"p([lrtb])(\d+)([a-d])$", p["pad"])
             if m:
                 n = int(m.group(2))
                 xy = {"l": (0, n), "r": (40, n), "t": (n, 71), "b": (n, 0)}[m.group(1)]
                 ball[(xy, "abcd".index(m.group(3)))] = p["ball"]
+                padrow[(xy, "abcd".index(m.group(3)))] = p
         netname = {r["ball"]: r["net"] for r in pins if r["net"]}
         self.pinrow = {r["ball"]: r for r in pins}
+        # cell of the second leg of an LVDS input -> its comment line; such a pad gets no port and no instance
+        self.second_legs = diffpads.second_inputs(
+            {c: (padrow[(v["x"], v["y"]), v["site"]], v["params"], v["mem"], [p for p in v["pins"] if self.net(c, p)])
+             for c, v in cells.items() if v["type"] == "PAD" and ((v["x"], v["y"]), v["site"]) in padrow})
         for c, v in cells.items():
-            if v["type"] == "PAD":
+            if v["type"] == "PAD" and c not in self.second_legs:
                 b = ball.get(((v["x"], v["y"]), v["site"]), "")
                 self.top[c] = (netname.get(b) or "pad_" + b.lower(), b, v["params"].get("MODE", "IN"))
 
@@ -326,6 +331,9 @@ class Writer:
         return L
 
     def instance(self, cell, c):
+        if c["type"] == "PAD" and cell in self.second_legs:
+            self.stats["second legs of LVDS inputs (no pad)"] += 1
+            return ["  // " + self.second_legs[cell]]
         if c["type"] == "PAD":
             self.pad_refusals(cell, c["params"])
         if c["type"] == "PAD" and getattr(self, "infer_io", False):
