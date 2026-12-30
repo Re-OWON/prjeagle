@@ -23,6 +23,8 @@ from .sta.sdf import ADC_VOLT
 # (TD db), so PULLMODE and TSMUX (0 and INV share bits, the decode lists both) leave the signature. nextpnr cells
 # carry no bank voltage (VCCIO=<v>, on the keys of a non-3.3 V group): the term goes where the IOTYPE names the same
 # voltage, a key with another one is left out and counted. Keys that become equal must agree on the value, else refused.
+# LVCMOS25 without a VCCIO term comes from a 3.3 V bank: at 4 mA the bits of LVCMOS33 SLOW print that name, and the
+# cell says LVCMOS33 (nextpnr leaves SLEWRATE=SLOW out), so the key gets that name.
 # HYPOTHESIS H-pad-pull-tsmux: the PULLMODE / TSMUX drop rests on the TD db attribute
 # list; no TD oracle with a PULLUP pad or a TSMUX=INV pad compares the timed arcs yet.
 PAD_DROP = ("PULLMODE=", "TSMUX=", "VCCIO=")
@@ -38,6 +40,8 @@ def pad_norm(tab, nf):
             if "VCCIO" in cfg and ADC_VOLT.get(cfg.get("IOTYPE")) != cfg["VCCIO"]:
                 skipped += 1
                 continue
+            if cfg.get("IOTYPE") == "LVCMOS25" and "VCCIO" not in cfg:
+                kv[kv.index("IOTYPE=LVCMOS25")] = "IOTYPE=LVCMOS33"
             f[1] = ";".join(x for x in kv if not x.startswith(PAD_DROP))
             k = "\t".join(f)
         if k in res and res[k] != v:

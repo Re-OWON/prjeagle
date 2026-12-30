@@ -28,6 +28,15 @@ class PadNorm(unittest.TestCase):
         self.assertEqual(res, {"PAD\tDRIVE=4;IOTYPE=LVCMOS25\tdo[0]\topad": [5790, 6077, 6077]})
         self.assertIn("PAD keys: 2 -> 1 after PULLMODE/TSMUX merge, 1 VCCIO-tagged left out", log.getvalue())
 
+    def test_lvcmos25_of_a_3v3_bank_is_named_lvcmos33(self):
+        # without it both keys become the same one with two values: refused, or the 3.3 V pad has no delay
+        tab = {"PAD\tDRIVE=4;IOTYPE=LVCMOS25;TSMUX=0|INV;VCCIO=2.5\tdo[0]\topad": [5790, 6077, 6077],
+               "PAD\tDRIVE=4;IOTYPE=LVCMOS25;TSMUX=0|INV\tdo[0]\topad": [1, 2, 3]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = uarch_timing.pad_norm(tab, 4)
+        self.assertEqual(res, {"PAD\tDRIVE=4;IOTYPE=LVCMOS25\tdo[0]\topad": [5790, 6077, 6077],
+                               "PAD\tDRIVE=4;IOTYPE=LVCMOS33\tdo[0]\topad": [1, 2, 3]})
+
     def test_merged_keys_that_disagree_are_refused(self):
         tab = {"PAD\tIOTYPE=X;PULLMODE=UP\tdo\tpad": [1, 2, 3], "PAD\tIOTYPE=X;PULLMODE=NONE\tdo\tpad": [1, 2, 4]}
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
