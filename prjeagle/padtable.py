@@ -35,7 +35,7 @@ def load_pads(path, package=PACKAGE):
         r = dict(zip(hdr, f[1:]))
         pads.append({"padn": int(r["padn"]), "pad": r["fnc"], "type": r["type"],
                      "ball": r[package].upper(), "cfg": r[package + "_cfg"],
-                     "bank": r[package + "_bank"], "lvds": r["lvds_in"]})
+                     "bank": r[package + "_bank"], "lvds": r["lvds_in"], "lvds_out": r["lvds_out"]})
     assert col
     return pads
 

@@ -15,9 +15,9 @@ and writes tile terms in the format of unpack.py (decoded.json):
   DFF at FF<n>      REG<k>_REGSET,RESET (REGSET RESET; SET is bit-less); per slice: CEMUX,1 if CE is unconnected
                     (else CEMUX,INV if inverted), SRMUX,0 if SR is unconnected (else SRMUX,INV), SRMODE,SYNC,
                     CLKMUX,INV, DFFMODE,LATCH
-  IOB / EG_PHY_PAD  IOL<site> terms: electrical keys (IOTYPE / DRIVE / SLEWRATE / PULLMODE) only from the cell parameters
+  IOB / EG_PHY_PAD  IOL<site> terms: electrical keys (PAD_ELEC_KEYS) only from the cell parameters
                     (the pad table of the --pads file); a used pad lacking IOTYPE or
-                    PULLMODE (DRIVE on OUT / BI) is refused; MODE / TSMUX from iob_templates.json; SRMODE from --pads
+                    PULLMODE (DRIVE on OUT / BI, not LVDS) is refused; second leg of an LVDS pair: diffpads.py; MODE / TSMUX from iob_templates.json; SRMODE from --pads
   global            config tile CFG.DONE_PERSISTN / INIT_PERSISTN (TD writes them in every design)
 then pack.encode -> frames.bin and bitwrite.write -> fpga.bin (header words, pre-load and tail generated from the
 documented fields in bitwrite.py; PARAMS / PRELOAD files override them).
@@ -44,6 +44,8 @@ from . import bels  # noqa: E402   bel_loc: the one NEXTPNR_BEL parse
 from . import bitwrite  # noqa: E402
 from . import chipdb  # noqa: E402
 from . import pack  # noqa: E402
+from . import diffpads  # noqa: E402   second leg of an LVDS pair
+from . import padtable  # noqa: E402
 from . import chipfacts  # noqa: E402   TS-latch sites / open-1 pins (chip data, single source)
 from . import netlist as NL  # noqa: E402   PIO2PLL table (dedicated pad -> PLL reference clock)
 
@@ -122,7 +124,7 @@ def param_str(v):
 
 
 CLEAR_BITS = []      # (tile, bit entry name) to clear after encoding
-PAD_ELEC_KEYS = ("IOTYPE", "DRIVE", "SLEWRATE", "PULLMODE")   # electrical keys of the pad table
+PAD_ELEC_KEYS = ("IOTYPE", "DRIVE", "SLEWRATE", "PULLMODE", "DIFFRESISTOR")   # electrical keys of the pad table
 PAD_UNSET = "-"      # no term
 USED_PADS = []       # (iol tile, site, cell name, MODE, parameters) of every used pad (IOB / EG_PHY_PAD), for --pads
 
@@ -130,7 +132,8 @@ USED_PADS = []       # (iol tile, site, cell name, MODE, parameters) of every us
 def pad_final_check(cname, mode, keys):
     """the PAD cell parameters are final (pad table); a missing key is refused,
     not defaulted (an absent PULLMODE written as NONE sets MC12_USR_PD = a pull the table does not say)."""
-    need = ("IOTYPE", "PULLMODE") + (("DRIVE",) if mode in ("OUT", "BI") else ())
+    lvds = param_str(keys.get("IOTYPE", "")) in diffpads.LVDS   # an LVDS driver has no DRIVE setting
+    need = ("IOTYPE", "PULLMODE") + (("DRIVE",) if mode in ("OUT", "BI") and not lvds else ())
     miss = [k for k in need if k not in keys]
     if miss:
         raise SystemExit("bitgen: used pad %s (MODE %s) lacks %s: no default, set it in the pad table (--pads)"
@@ -570,7 +573,7 @@ def generate(routed, meta):
             # electrical settings only from the cell (pad table / port attributes), final
             # (pad_final_check); the template gives the functional keys only (MODE, TSMUX), as for EG_PHY_PAD
             own = {k: param_str(v) for k, v in c["parameters"].items()
-                   if k in ("IOTYPE", "DRIVE", "PULLMODE", "SLEWRATE", "OPENDRAIN", "HYSTERESIS", "PCICLAMP")}
+                   if k in PAD_ELEC_KEYS + ("OPENDRAIN", "HYSTERESIS", "PCICLAMP")}
             pad_final_check(cname, mode, own)
             for k, v in tmpl:
                 if k not in own and k not in PAD_ELEC_KEYS:
@@ -796,6 +799,9 @@ def generate(routed, meta):
                 if tsm:
                     terms[td_tile] -= tsm
                     stats["TS-latch output pads: TSMUX TS form (MC1_TSINV clear)"] += 1
+    for t, ts in diffpads.leg_terms(USED_PADS, padtable.load_pads(chipfacts.arch_of(DB_DIR))).items():
+        terms[t] |= ts
+        stats["LVDS pairs: second legs written"] += sum(".MODE,IN" in x or ".TSMUX,0" in x for x in ts)
     if PADS is not None:
         apply_pads(terms, stats)
     ext = sorted(t for t, p_ in pll_par.items() if param_str(p_.get("REFCLK_SEL", "INTERNAL")) == "EXTRNAL" and t not in pad_ref)
@@ -843,7 +849,7 @@ def apply_pads(terms, stats):
             raise SystemExit("bitgen: used pad %s (ball %r) not in --pads" % (cname, ball))
         mode = {"BIDIR": "BI"}.get(mode, mode)
         bad = ["MODE %s != table %s" % (mode, row["MODE"])] if mode != row["MODE"] else []
-        bad += ["%s %s != table %s" % (k, par.get(k, PAD_UNSET), row[k]) for k in PAD_ELEC_KEYS if par.get(k, PAD_UNSET) != row[k]]
+        bad += ["%s %s != table %s" % (k, par.get(k, PAD_UNSET), row.get(k, PAD_UNSET)) for k in PAD_ELEC_KEYS if par.get(k, PAD_UNSET) != row.get(k, PAD_UNSET)]
         if "SRMODE" in par and par["SRMODE"] != row["SRMODE"]:
             bad.append("cell SRMODE %s != table %s" % (par["SRMODE"], row["SRMODE"]))
         if bad:
