@@ -416,7 +416,7 @@ class Netlist:
     GCLK_TO_IO_COVER = {4: 5, 12: 13, 20: 21, 22: 21, 28: 29, 30: 29, 33: 34, 36: 34}
 
     def iogclk_enabled(self, x, y, m):
-        if y in (0, 71):
+        if y in (0, 71) and x not in (0, 40):   # a corner tile belongs to the left / right column (TD build, ball R2)
             gx = self.GCLK_TO_IO_COVER.get(x)
             t, w = ("gclk_to_io_x%dy%d" % (gx, y), "WIRE(IOGCLK%d)" % m) if gx is not None else (None, None)
         else:

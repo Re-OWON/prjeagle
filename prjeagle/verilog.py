@@ -257,8 +257,8 @@ class Writer:
         DDRX1|DDRX2|DDRX2L, IN/OUTRSTMUX RST|INV; IN_REGSET SET: infer_pad only).
         Before adding a refusal, check that no TD oracle design uses the setting."""
         for ddr in ("IDDRMODE", "ODDRMODE"):
-            if p.get(ddr, "OFF") not in ("OFF", "DDRX1"):
-                raise SystemExit("verilog: %s %s %s: only DDRX1 is TD-seen (would decode as DDRX1)" % (cell, ddr, p[ddr]))
+            if p.get(ddr, "OFF") not in (("OFF", "DDRX1", "DDRX2") if ddr == "IDDRMODE" else ("OFF", "DDRX1")):
+                raise SystemExit("verilog: %s %s %s: not TD-seen (would decode as DDRX1)" % (cell, ddr, p[ddr]))
         for ddr, mux in (("IDDRMODE", "INRSTMUX"), ("ODDRMODE", "OUTRSTMUX")):
             if p.get(ddr, "OFF") != "OFF" and p.get(mux) == "INV":
                 raise SystemExit("verilog: %s %s with an INV reset: not TD-seen (the reset would be dropped)" % (cell, ddr))
@@ -281,6 +281,9 @@ class Writer:
             if p.get(ddr, "OFF") != "OFF" and p.get(mux) in ("RST", "INV") and p.get("SRMODE") != "ASYNC":
                 raise SystemExit("verilog: %s %s with a %s reset and SRMODE %s: no TD equivalent (TD IOL DDR reset is "
                                  "always ASYNC)" % (cell, ddr, mux, p.get("SRMODE", "default")))
+        if p.get("IDDRMODE") == "DDRX2":
+            raise SystemExit("verilog: %s IDDRMODE DDRX2: the inferred pad (--infer-io) has no 1:4 register; write the "
+                             "instantiated pad form" % cell)
         if p.get("IDDRMODE", "OFF") != "OFF":
             # EG_LOGIC_IDDR has no set value: IN_REGSET SET would reset q0/q1 to 0 -> refuse here only;
             # the physical EG_PHY_PAD form keeps it (the primitive simulation model iq0 = iset; TD round trip: packed as IOL FF)
