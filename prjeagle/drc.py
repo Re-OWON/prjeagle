@@ -48,10 +48,15 @@ Rules (ERROR = certainly broken on silicon, WARNING = suspicious, INFO = noted, 
               gclk_ctmux pibclkt0 = 1.78 ns skew. nextpnr: -o clk_dedicated (default on).
               INFO only: the decode does not tell whether the pad has a dedicated path (TD's own t_cov / t_bram2
               builds enter through pibclk too); smoke t_cov / t_binit / t_regset / t_bram2 show it.
-  R11 ERROR   clock RE-ENTRY: a net on the global network takes a tile clk0/1 <- gclk pip into a node that is a
-              premux / centre-mux pibclk entry and so enters the network again (silicon tests si13 vs si11:
-              global -> X16Y0/clk0 -> premux pibclk2 -> global gives no usable edge; data nets: WARNING).
-              WARNING: several fabric entries of one net, each fed from the fabric (no silicon evidence of harm).
+  R11         every entry of a net from the fabric into the global network (premux / centre-mux pibclk) is followed back
+              over the decoded routing to its source:
+      ERROR   RE-ENTRY: a global line feeds the entry, at any distance (silicon tests si13 vs si11: global ->
+              X16Y0/clk0 -> premux pibclk2 -> global gives no usable clock edge). Clock and data nets; data is not
+              silicon-tested.
+      ERROR   an entry that cannot be followed back to the driver of its net.
+      WARNING a CLOCK net with several entries, each fed by the driver over fabric: skew between them.
+      INFO    a data net with several entries, each fed by the driver over fabric: ordinary paths of the timing
+              analysis (no silicon evidence).
               One entry plus clk0/1 -> fabric exits is fine (data route-throughs, e.g. an EXMC data pin).
   R12 ERROR   MBOOT with ADDR_SOURCE_SEL DYNAMIC and any of the 8 dynamic_addr pins (PIB x0y70 D7 C7 B7 A7 C6 B6 A6 D6)
               without an arc (no GND, no net): an open pin floats high, so a constant-0 address bit that the
@@ -73,6 +78,7 @@ import tempfile
 
 from . import bels  # noqa: E402
 from . import chipfacts  # noqa: E402
+from .netlist import rnode  # noqa: E402
 
 ERROR, WARNING, INFO = "ERROR", "WARNING", "INFO"
 SLICES = ("MSLICE", "LSLICE")
@@ -393,59 +399,115 @@ def r10_pad_pibclk(nl_dir, F):
               "the pad's dedicated path (skew; [c34] t_io 1.78 ns)" % len(hits), sorted(hits))
 
 
-def _pibclk_clk_node(tile, port):
-    """Routing-tile clock wire that IS a fabric-entry port (eg4_chipdb unions, block ports of the chip db):
-    premux lr pibclk0/1 = (x, y) clk0/1, 2/3 = (x, y-1) clk0/1; premux tb 2/3 = (x-3, y); ctmux pibclk[bt]1 = clk0"""
+def _pibclk_node(tile, port):
+    """Routing node (x, y, wire) that IS a fabric-entry port (eg4_chipdb unions, block ports of the chip db), else None:
+    premux lr pibclk0/1 = (x, y) clk0/1, 2/3 = (x, y-1) clk0/1; premux tb 2/3 = (x-3, y); ctmux pibclk[bt]0 = d5, 1 = clk0"""
     m = re.match(r"^gclk_(premux|ctmux)_x(\d+)y(\d+)$", tile)
     p = re.match(r"^PIBCLK([BT]?)(\d)$", port.upper())
     if not m or not p:
         return None
     x, y, k = int(m.group(2)), int(m.group(3)), int(p.group(2))
     if m.group(1) == "ctmux":
-        return ("x%dy%d" % (x, y), "CLK0") if k == 1 else None
+        return (x, y, "clk0" if k == 1 else "d5")
     if k >= 2:
         x, y = (x, y - 1) if x in (0, 40) else (x - 3, y)
-    return ("x%dy%d" % (x, y), "CLK%d" % (k % 2))
+    return (x, y, "clk%d" % (k % 2))
+
+
+def _fabric_feeds(arcs):
+    """Decoded routing-tile arcs -> node -> [source]; a source is a node, or the name of a constant or global line"""
+    feeds = collections.defaultdict(list)
+    for t, d, s, _ in arcs:
+        m = re.match(r"^x(\d+)y(\d+)$", t)
+        if m:
+            x, y, s = int(m.group(1)), int(m.group(2)), s.lower()
+            line = s in ("gnd", "vdd", "vcc") or s.startswith("gclk")
+            feeds[rnode(x, y, d)].append(s if line else rnode(x, y, s))
+    return feeds
+
+
+def _entry_source(node, feeds, drivers):
+    """Follow a node back to all its sources -> (kind, end, path): "global" (a global line at any distance), "lost" (an
+    end that is neither, or no end at all) or "driver" (every way back ends at the same pin of `drivers`)"""
+    ends, seen, todo = [], {node}, [(node, (node,))]
+    while todo:
+        n, path = todo.pop()
+        if n in drivers:
+            ends.append(("driver", n, path))
+        elif isinstance(n, str):
+            ends.append(("global" if n.startswith("gclk") else "lost", n, path))
+        elif n not in feeds:
+            ends.append(("lost", n, path))
+        for s in feeds.get(n, ()) if n not in drivers else ():
+            if s not in seen:
+                seen.add(s)
+                todo.append((s, path + (s,)))
+    for kind in ("global", "lost"):
+        for e in ends:
+            if e[0] == kind:
+                return e
+    if len({e[1] for e in ends}) != 1:                     # a loop without a source, or several drivers
+        return "lost", node, (node,)
+    return ends[0]
+
+
+def _clock_nets(cells, nets):
+    """Nets on a clock pin: clk, clka, isclk, dpram_wclk, refclk_3, clki_0 ..., not the PLL's clock enables and phase
+    selects, and not the clk pin of a slice without a used flip-flop (tile clk0/1 also carries data into the fabric)"""
+    used = {c for n in nets.values() if n["sinks"] for c, p in n["drivers"] if p in ("q_0", "q_1")}
+    return {k for k, n in nets.items() for c, p in n["sinks"]
+            if "clk" in p and not p.startswith(("enclk", "psclksel"))
+            and (p != "clk" or cells[c]["type"] not in SLICES or c in used)}
 
 
 def r11_clk_reentry(nl_dir, F):
-    """Fabric entries into the global network: re-entry (si13) and several entries per net"""
+    """Fabric entries into the global network: each is followed back to its source"""
     af = os.path.join(nl_dir, "arcs.json")
     if not os.path.exists(af):
         return
-    entries = collections.defaultdict(set)
-    from_gclk = set()   # (net, tile, CLKk) with CLKk <- GCLK*
-    for t, d, s, n in json.load(open(af)):
-        su, du = s.upper(), d.upper()
-        if t.startswith("gclk_") and su.startswith("PIBCLK"):
-            entries[n].add("%s/%s" % (t, s))
-        elif du in ("CLK0", "CLK1") and su.startswith("GCLK"):
-            from_gclk.add((n, t, du))
+    arcs = json.load(open(af))
+    entries = collections.defaultdict(set)                 # net -> {(clock tile, port)}
+    for t, _, s, n in arcs:
+        if t.startswith("gclk_") and s.upper().startswith("PIBCLK"):
+            entries[n].add((t, s))
+    if not entries:
+        return
+    cells = json.load(open(os.path.join(nl_dir, "cells.json")))
     nets = json.load(open(os.path.join(nl_dir, "nets.json")))
-    clkp = ("clk", "clka", "clkb", "clkr", "clkw", "isclk", "osclk", "ipclk", "opclk")
-    isclk = lambda n: any(p in clkp for c, p in nets.get(n, {}).get("sinks", []))
-    # re-entry: the net reaches the entry's clk0/1 node from a global track (si13: global -> X16Y0/clk0 -> premux
-    # pibclk2 -> global, no usable edge on silicon)
-    re_n = {}
-    for n, e in entries.items():
-        for x in e:
-            node = _pibclk_clk_node(*x.split("/"))
-            if node and (n,) + node in from_gclk:
-                re_n.setdefault(n, []).append("%s <- %s/%s <- GCLK" % (x, node[0], node[1]))
-    multi = {n: e for n, e in entries.items() if len({x.split("/")[0] for x in e}) > 1 and n not in re_n}
-    rc = ["net %s: %s" % (n, ", ".join(v)) for n, v in sorted(re_n.items()) if isclk(n)]
-    rd = ["net %s: %s" % (n, ", ".join(v)) for n, v in sorted(re_n.items()) if not isclk(n)]
-    if rc:
-        F.add("R11", ERROR, "%d CLOCK net(s) re-enter the global network: global -> tile clk0/1 = premux / centre-mux "
-              "pibclk -> global (silicon si13: no usable edge)" % len(rc), rc)
-    if rd:
-        F.add("R11", WARNING, "%d data net(s) re-enter the global network through a tile clk0/1 pibclk node (si13 "
-              "pattern; data not silicon-tested)" % len(rd), rd)
-    if multi:
-        F.add("R11", WARNING, "%d net(s) enter the global network from the fabric in more than one clock tile, each "
-              "entry fed from the fabric (no re-entry; not seen in TD / stock builds, no silicon evidence of harm)"
-              % len(multi), ["net %s%s: %s" % (n, " (clock)" if isclk(n) else "", ",".join(sorted(e)))
-                             for n, e in sorted(multi.items())])
+    feeds = _fabric_feeds(arcs)
+    name = lambda n: n.upper() if isinstance(n, str) else "x%dy%d/%s" % (n[0], n[1], n[2].upper())
+    reentry, lost, parallel = {}, {}, {}
+    for net, ports in entries.items():
+        drivers = {p if c == "const" else tuple(cells[c]["pins"][p][0]) for c, p in nets.get(net, {}).get("drivers", [])}
+        nodes, bad = set(), False
+        for t, port in sorted(ports):
+            node = _pibclk_node(t, port)
+            kind, end, path = _entry_source(node, feeds, drivers) if node else ("lost", None, ())
+            nodes.add(node)
+            if kind != "driver":
+                bad = True
+                (reentry if kind == "global" else lost).setdefault(net, []).append(
+                    " <- ".join(["%s/%s" % (t, port)] + [name(n) for n in path]))
+        if not bad and len(nodes) > 1:
+            parallel[net] = ["%s/%s" % e for e in sorted(ports)]
+    clocks = _clock_nets(cells, nets)
+    text = lambda d, sep: ["net %s%s: %s" % (n, " (clock)" if n in clocks else "", sep.join(v))
+                           for n, v in sorted(d.items(), key=lambda e: str(e[0]))]
+    if reentry:
+        F.add("R11", ERROR, "%d net(s) re-enter the global network: global line -> fabric -> premux / centre-mux pibclk "
+              "-> global line (silicon si13: a clock has no usable edge; data not silicon-tested)" % len(reentry),
+              text(reentry, "; "))
+    if lost:
+        F.add("R11", ERROR, "%d net(s) enter the global network from the fabric with an entry that cannot be followed "
+              "back to the net's driver" % len(lost), text(lost, "; "))
+    clk = {n: e for n, e in parallel.items() if n in clocks}
+    data = {n: e for n, e in parallel.items() if n not in clk}
+    if clk:
+        F.add("R11", WARNING, "%d CLOCK net(s) enter the global network from the fabric more than once, each entry fed by "
+              "the driver (skew between the entries; no silicon evidence)" % len(clk), text(clk, ","))
+    if data:
+        F.add("R11", INFO, "%d data net(s) enter the global network from the fabric more than once, each entry fed by the "
+              "driver over fabric (ordinary timed paths; no silicon evidence)" % len(data), text(data, ","))
 
 
 # ---------------------------------------------------------------- routed JSON (nextpnr) rules
