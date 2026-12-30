@@ -265,9 +265,13 @@ def adc_vccio(adc):
     return {k: min(v) for k, v in g.items() if min(v) != "3.3"}
 
 
+def is_lvds(iotype):
+    return bool(set(str(iotype).split("|")) & set(diffpads.LVDS))
+
+
 def with_vccio(c, v):
     """An LVDS pad gets no VCCIO term: LVDS25 and LVDS33 set the same bits and have the same delays in the speed model."""
-    if set(str(c["params"].get("IOTYPE", "")).split("|")) & set(diffpads.LVDS):
+    if is_lvds(c["params"].get("IOTYPE", "")):
         return c
     return dict(c, params=dict(c["params"], VCCIO=v)) if v else c
 
@@ -669,9 +673,21 @@ def widen(acc, v):
     return tuple(v) if acc is None else (min(acc[0], v[0]), max(acc[1], v[1]), max(acc[2], v[2]))
 
 
+def gen_class(settings):
+    """Which pads a PAD key serves as a fallback, from its settings {"K=V"}: "LVDS" = LVDS pads, "VCCIO=<v>" = single-ended pads
+    of a bank at that voltage, "" = the other pads (and every cell that is no pad). One class never widens another: a 2.5 V
+    output is 1.1 ns slower than the slowest 3.3 V one, an LVDS output 0.8 ns faster than the fastest."""
+    kv = dict(x.split("=", 1) for x in settings if "=" in x)
+    return "LVDS" if is_lvds(kv.get("IOTYPE", "")) else "VCCIO=" + kv["VCCIO"] if "VCCIO" in kv else ""
+
+
+def gen_key(ty, cls, i, o):
+    return "%s|%s|%s" % (ty + (":" + cls if cls else ""), i, o)
+
+
 def gen_worst(tab):
     """Generic IOPATH fallback per (type, in, out) without configuration: the envelope (widen) of all its keys in the
-    table, the uarch's td_iop_generic rule (td_load), independent of key order.
+    table, the uarch's td_iop_generic rule (td_load), independent of key order. The keys of pads are kept apart by gen_class.
     gen = exact pins as the uarch keys it; gen_col = the same with bit indices collapsed [n] -> [*], used only for a pin
     the table has no exact key for (prjeagle.sta.sdf only; the uarch writes no arc there).
     Returns (gen, gen_col, sub); sub = (type, in, out) -> [(settings, value)] in key order (= the uarch IOPATH list)."""
@@ -680,9 +696,11 @@ def gen_worst(tab):
     sub = collections.defaultdict(list)
     for k, v in sorted(tab.items()):
         ty, sig, i, o = k.split("\t")
-        sub[(ty, i, o)].append(({x for x in sig.split(";") if x}, v))
-        for d_, gk_ in ((gen, "%s|%s|%s" % (ty, i, o)),
-                        (gen_col, "%s|%s|%s" % (ty, re.sub(r"\[\d+\]", "[*]", i), re.sub(r"\[\d+\]", "[*]", o)))):
+        e = {x for x in sig.split(";") if x}
+        sub[(ty, i, o)].append((e, v))
+        cls = gen_class(e) if ty == "PAD" else ""
+        for d_, gk_ in ((gen, gen_key(ty, cls, i, o)),
+                        (gen_col, gen_key(ty, cls, re.sub(r"\[\d+\]", "[*]", i), re.sub(r"\[\d+\]", "[*]", o)))):
             d_[gk_] = widen(d_.get(gk_), v)
     return gen, gen_col, sub
 
@@ -807,12 +825,13 @@ def cmd_write(a):
                 fbi[("refused", c["type"])].add(cn)
                 continue
             else:
-                gk = "%s|%s|%s" % (c["type"], i, o)
+                cls = gen_class(full) if c["type"] == "PAD" else ""
+                gk = gen_key(c["type"], cls, i, o)
                 gtab = gen
                 if gk not in gen:
-                    gk = "%s|%s|%s" % (c["type"], re.sub(r"\[\d+\]", "[*]", i), re.sub(r"\[\d+\]", "[*]", o))
+                    gk = gen_key(c["type"], cls, re.sub(r"\[\d+\]", "[*]", i), re.sub(r"\[\d+\]", "[*]", o))
                     gtab = gen_col
-                if gk not in gtab:
+                if gk not in gtab and not cls:
                     continue
                 if c["type"] == "PAD" and i in ("ipclk", "osclk", "clk"):
                     # an IO-register clock arc of another configuration can be 1.3 ns optimistic
@@ -821,7 +840,12 @@ def cmd_write(a):
                     fbk["REFUSED " + k] += 1
                     fbi[("refused", c["type"])].add(cn)
                     continue
-                if "VCCIO" in c["params"]:   # the (type, pins) values are 3.3 V ones
+                if cls == "LVDS" and gk not in gtab:   # the values of single-ended pads are no bound
+                    istat["LVDS pad arc refused (no learned LVDS pad)"] += 1
+                    fbk["REFUSED " + k] += 1
+                    fbi[("refused", c["type"])].add(cn)
+                    continue
+                if gk not in gtab:   # a VCCIO class without a key: the values of another voltage are no bound
                     raise SystemExit("sdf: no %s V table entry for %s %s -> %s (learn it from a TD-built design with that VCCIO)"
                                      % (c["params"]["VCCIO"], cn, i, o))
                 v = gtab[gk]
