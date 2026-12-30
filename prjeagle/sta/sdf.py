@@ -29,7 +29,7 @@ import os
 import re
 import sys
 
-from .. import chipfacts, netlist as NL, padtable, routing, timing as T
+from .. import chipfacts, diffpads, netlist as NL, padtable, routing, timing as T
 
 DB = None   # chip database directory, set by use_db()
 
@@ -93,6 +93,12 @@ def pad_delay(c):
     """a pad with a delay element (INDELMUX / OUTDELMUX, or an INDEL / OUTDEL field without its mux)"""
     p = c["params"]
     return c["type"] == "PAD" and any(str(p.get(k, 0)) != "0" or p.get(k + "MUX", "NODEL") != "NODEL" for k in ("INDEL", "OUTDEL"))
+
+
+def word_pad(c):
+    """a 1:4 input register (IDDRMODE DDRX2). It decodes without IN_DFFMODE=FF: isclk takes the bits at both edges, ipclk
+    launches the four bits diq[0..3]"""
+    return c["type"] == "PAD" and c["params"].get("IDDRMODE") == "DDRX2"
 
 
 def exact_only(c):
@@ -227,7 +233,7 @@ def decoded_vccio(nl):
     return g
 
 
-ADC_VOLT = {"LVCMOS12": "1.2", "LVCMOS15": "1.5", "LVCMOS18": "1.8", "LVCMOS25": "2.5", "LVCMOS33": "3.3",
+ADC_VOLT = {"LVDS25": "2.5", "LVDS33": "3.3", "LVCMOS12": "1.2", "LVCMOS15": "1.5", "LVCMOS18": "1.8", "LVCMOS25": "2.5", "LVCMOS33": "3.3",
             "LVTTL33": "3.3", "PCI33": "3.3"}
 
 
@@ -260,6 +266,9 @@ def adc_vccio(adc):
 
 
 def with_vccio(c, v):
+    """An LVDS pad gets no VCCIO term: LVDS25 and LVDS33 set the same bits and have the same delays in the speed model."""
+    if set(str(c["params"].get("IOTYPE", "")).split("|")) & set(diffpads.LVDS):
+        return c
     return dict(c, params=dict(c["params"], VCCIO=v)) if v else c
 
 
@@ -721,8 +730,14 @@ def cmd_write(a):
         exact_kind = "delay pad" if c["type"] == "PAD" else "hard block"
         body = []
         pv = dict(byc.get(cn, {}))
-        if c["type"] == "PAD" and "clk" in pv and "ipclk" not in pv and "ipclk" in c["pins"] and \
-                nl.uf.find(tuple(c["pins"]["ipclk"][0])) == nl.uf.find(tuple(c["pins"]["clk"][0])):
+        x2 = word_pad(c)
+
+        def driven(node):
+            dr = nl.nets.get(nl.uf.find(tuple(node)), {}).get("drivers", [])
+            return any(x[0] != "const" for x in dr)
+        own_ipclk = "ipclk" in c["pins"] and driven(c["pins"]["ipclk"][0])
+        if c["type"] == "PAD" and "clk" in pv and "ipclk" not in pv and (x2 and not own_ipclk or "ipclk" in c["pins"] and
+                nl.uf.find(tuple(c["pins"]["ipclk"][0])) == nl.uf.find(tuple(c["pins"]["clk"][0]))):
             # ipclk mux on its default source clk (prjeagle.netlist): TD writes the clk-pin arrival as PORT ipclk
             # (TD-built test design x0y41_0: TD ipclk 1606:1874 = our clk route)
             pv["ipclk"] = pv.pop("clk")
@@ -734,9 +749,6 @@ def cmd_write(a):
         # the pad port follows MODE as in prjeagle.verilog (BI = bpad: TD do/ts -> bpad, bpad -> di)
         padpin = {"IN": "ipad", "OUT": "opad"}.get(c["params"].get("MODE"), "bpad") if c["type"] == "PAD" else "opad"
         outs_used.add(padpin)
-        def driven(node):
-            dr = nl.nets.get(nl.uf.find(tuple(node)), {}).get("drivers", [])
-            return any(x[0] != "const" for x in dr)
         # routed inputs; plus the bit-less connections (carry fci, IO register clocks) when driven
         # fci of a chain head is a false input: fco -> fci is hardwired to the slice below (another adder's
         # last fco), but the head's half 0 (the nextpnr ADD_CARRY legalisation) has propagate = LUT0 bits 12..15 all 0, so the
@@ -752,6 +764,9 @@ def cmd_write(a):
                                        and (p == "fci" and not head or p.endswith("clk") and p != "clk")}
         iops = []
         cand = pairs.get((c["type"], sig)) or pairs_ty.get(c["type"], set())
+        if x2:   # all four outputs, also those no key of the table names: an arc without a value is refused by name
+            ins |= {"ipclk"}
+            cand = cand | {("ipclk", "diq[%d]" % k) for k in range(4)}
         full = {"%s=%s" % (k_, str(v_).rstrip(" ")) for k_, v_ in c["params"].items() if not k_.startswith("INIT")}
         own = set(full)   # the cell's own settings (before the PULLMODE widening)
         if c["type"] == "PAD":   # TD db: no pad arc is selected by PULLMODE (attrs MODE/IOTYPE/DRIVE/SLEWRATE/regs)
@@ -786,6 +801,11 @@ def cmd_write(a):
                     continue
                 istat["subset configuration"] += 1
                 fbi[("subset", c["type"])].add(cn)
+            elif x2 and i == "ipclk":   # the 1:2 register is another register: no fallback to its values
+                istat["PAD clock arc refused (no learned configuration)"] += 1
+                fbk["REFUSED " + k] += 1
+                fbi[("refused", c["type"])].add(cn)
+                continue
             else:
                 gk = "%s|%s|%s" % (c["type"], i, o)
                 gtab = gen
@@ -866,7 +886,7 @@ def cmd_write(a):
                             fbk["REFUSED CHK\t%s\t%s\t%s\t%s\t%s" % (c["type"], sigc, kind, i, clk)] += 1
                             fbi[("refused", c["type"])].add(cn)
                             fbc.setdefault((c["type"], sigc), (cn, c["params"], sorted(ins), sorted(outs_used)))
-            if pad_delay(c) and c["params"].get("IN_DFFMODE") == "FF":
+            if pad_delay(c) and (x2 or c["params"].get("IN_DFFMODE") == "FF"):
                 # input register behind the delay element: prjeagle.sta.analyze takes the ball check of these lines. (Without
                 # a delay it takes buffer + register from the speed model, so other pads get no line.)
                 for kind in ("SETUP", "HOLD"):

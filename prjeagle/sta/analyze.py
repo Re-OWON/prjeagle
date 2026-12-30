@@ -23,6 +23,7 @@ import re
 import sys
 import types
 
+from ..diffpads import LVDS
 from .sdf import pad_delay, use_db as dec_sdf_use_db
 
 
@@ -285,6 +286,8 @@ def main():
             LATCH.add(name)
         if ty == "EG_PHY_PAD":
             PRM[name] = {k: s or d for k, s, d in re.findall(r'\.(\w+)\((?:"([^"]*)"|(\d+))\)', prm)}
+            if PRM[name].get("IDDRMODE") == "DDRX2":   # 1:4 input register: decodes without IN_DFFMODE
+                PRM[name]["IN_DFFMODE"] = "FF"
         if re.search(r'\.CLKMUX\("INV"\)', prm):
             NEG.add(name)          # falling-edge registers; latches too (TD: latch = register on its CLKMUX edge)
     loads = collections.defaultdict(list)
@@ -404,6 +407,9 @@ def main():
         if not any(pr.get(x) == "FF" for x in ("DO_DFFMODE", "TO_DFFMODE", "IN_DFFMODE")):
             IOREG_NOTE.append(n)   # clk routed to the IOL, no register mode: nothing to time
             continue
+        if pr.get("IDDRMODE") == "DDRX2" and not (clknet(n, "isclk") and (n, "isclk") in port):
+            print("IOREG VOID: %s IDDRMODE DDRX2 without a decoded clock net or PORT isclk" % n)
+            IOREG_VOID.add((n, "isclk"))
         # a register without its TD clock-pin PORT (SDF of an older SDF writer: PORT clk, no ipclk -> diq) = VOID, never 0
         cps = (["ipclk"] if pr.get("IN_DFFMODE") == "FF" else []) + \
             (["osclk"] if "FF" in (pr.get("DO_DFFMODE"), pr.get("TO_DFFMODE")) else [])
@@ -413,6 +419,14 @@ def main():
                 IOREG_VOID.add((n, cp))   # no rows / checks for it (a stale SDF would print clk 0.000 rows)
                 for k in [k for k in setup if k[0] == n and setup[k][0] == cp]:
                     del setup[k]
+    # the vendor tool lists no check for a 1:4 input register: what stands in for them, and what stays untimed, is named
+    word_pads = sorted(n for n, pr in PRM.items() if pr.get("IDDRMODE") == "DDRX2")
+    if word_pads:
+        print("IOREG ASSUMED: %d pads IDDRMODE DDRX2 (first: %s): the vendor tool lists no checks for them; ball -> isclk and "
+              "recovery / removal of rst -> ipclk take the speed model values of the 1:2 register" % (len(word_pads), word_pads[0]))
+    word_rst = [n for n in word_pads if PRM[n].get("INRSTMUX") == "RST" and any(isnet(e) for e in cells[n][1].get("rst", []))]
+    if word_rst:
+        print("IOREG UNTIMED: %d pads IDDRMODE DDRX2 (first: %s): rst -> isclk is not timed" % (len(word_rst), word_rst[0]))
     # IDDR diq[0] and diq[1] launch on the rising ipclk edge in both PIPEMODEs (TD-built test design: NONE and PIPED q1 paths all
     # rise-launched, full cycle; settles HYPOTHESIS). This is TD's STA model, not silicon: a non-piped q1
     # may change at the fall.
@@ -475,8 +489,14 @@ def main():
                 # (input delay element off; with one: ballchk below)
                 # standard by the bank voltage, not the decoded IOTYPE: LVCMOS18 / 4 also decodes from LVCMOS33
                 # (bit alias; TD-built test design: LVCMOS33 pads decode LVCMOS18, TD SETUP ipad 1054 = IBI_LVCMOS33 1224 - 170)
-                key = "iol:tarc_IBI_LVCMOS%s:INPUTPIN:ipad:di" % padvccio(n).replace(".", "")
-                if key not in LIB or n in delay_pads and None in ballchk[n] or pr.get("IDDRMODE", "DDRX1") != "DDRX1":
+                # LVDS: the name is a fact of the pin list; LVDS25 and LVDS33 have the same value
+                x2 = pr.get("IDDRMODE") == "DDRX2"
+                std = pr["IOTYPE"] if pr.get("IOTYPE") in LVDS else "LVCMOS" + padvccio(n).replace(".", "")
+                key = "iol:tarc_IBI_%s:INPUTPIN:ipad:di" % std
+                cp = "isclk" if x2 else "ipclk"   # the clock that samples the ball
+                if (n, cp) in IOREG_VOID:
+                    continue
+                if key not in LIB or n in delay_pads and None in ballchk[n] or pr.get("IDDRMODE", "DDRX1") not in ("DDRX1", "DDRX2"):
                     print("IO VOID: %s (%s) input register: no %s / delay element without a learned SETUP and HOLD of its "
                           "configuration / IDDRMODE %s unseen" % (n, ball, key, pr.get("IDDRMODE")))
                     continue
@@ -484,11 +504,11 @@ def main():
                 if n in delay_pads:
                     # TD's check at the ball holds buffer + delay taps: SETUP = slowest path + su, HOLD = hd - fastest path
                     d = (hd - ballchk[n][1][1], ballchk[n][0][1] - su)
-                pad_rows.append(("IN", ball, "%s.idff (input register)" % n, max(d), clknet(n, "ipclk"), clkarr(n, "ipclk"), su))
+                pad_rows.append(("IN", ball, "%s.idff (input register)" % n, max(d), clknet(n, cp), clkarr(n, cp), su))
                 # IDDRMODE DDRX1 captures at both clock edges (TD-built test design: TD checks ipad at the rise and
                 # at the fall = half a period later, same window; TD's per-edge clock-pad columns lie inside our min:max)
-                ioreg_win.append((ball, n, clknet(n, "ipclk"), min(d), max(d), portmin.get((n, "ipclk"), 0), clkarr(n, "ipclk"),
-                                  su, hd, ("rise+fall" if pr.get("IDDRMODE") == "DDRX1" else "rise") +
+                ioreg_win.append((ball, n, clknet(n, cp), min(d), max(d), portmin.get((n, cp), 0), clkarr(n, cp),
+                                  su, hd, ("rise+fall" if pr.get("IDDRMODE") in ("DDRX1", "DDRX2") else "rise") +
                                   " vccio %s %s" % (padvccio(n), vsrc(n))))
             if pr.get("DO_DFFMODE") == "FF" and "osclk" not in iop[(n, "opad")] and (n, "osclk") not in IOREG_VOID:
                 IOREG_NOARC.add((n, "opad"))   # the SDF writer refused a fallback: no row, VOID

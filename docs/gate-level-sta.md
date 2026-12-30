@@ -47,6 +47,8 @@ exits 3. A register input that no clock launches into (an asynchronous input, a 
 the exit code; `UNJUDGED: <n> endpoints with no launch in any clock (first: ...)` counts them (constant inputs are left out).
 An input launched only by another clock is not in that count: see `--cross`. `--db` supplies `timing/timinglib.json` (pad IO-register setup / hold, IDDR ball arcs), or pass `--timinglib FILE`.
 
+A 1:4 input register (IDDRMODE DDRX2) is timed as a register: `ipclk` launches `diq[0..3]`, and an arc without a learned key is a REFUSED line and an IOREG VOID. The vendor tool lists no checks for this pad, so the ball against `isclk` and the recovery and removal of `rst` against `ipclk` take the speed model values of the 1:2 register (line IOREG ASSUMED); `rst` against `isclk` is not timed (line IOREG UNTIMED).
+
 ## prjeagle.sta.compare
 
 `python -m prjeagle.sta.compare NP_EP.tsv sta.tsv [--show N] [--tol PS]`: nextpnr's endpoint dump
