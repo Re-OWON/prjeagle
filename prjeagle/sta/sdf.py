@@ -676,7 +676,7 @@ def widen(acc, v):
 def gen_class(settings):
     """Which pads a PAD key serves as a fallback, from its settings {"K=V"}: "LVDS" = LVDS pads, "VCCIO=<v>" = single-ended pads
     of a bank at that voltage, "" = the other pads (and every cell that is no pad). One class never widens another: a 2.5 V
-    output is 1.1 ns slower than the slowest 3.3 V one, an LVDS output 0.8 ns faster than the fastest."""
+    output is 0.8 ns slower than the slowest 3.3 V one, an LVDS output 0.8 ns faster than the fastest."""
     kv = dict(x.split("=", 1) for x in settings if "=" in x)
     return "LVDS" if is_lvds(kv.get("IOTYPE", "")) else "VCCIO=" + kv["VCCIO"] if "VCCIO" in kv else ""
 

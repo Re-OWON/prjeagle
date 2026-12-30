@@ -76,7 +76,7 @@ class FallbackClasses(unittest.TestCase):
         return self.gen.get(sdf.gen_key("PAD", sdf.gen_class(set(settings)), i, o))
 
     def test_shipped_table(self):
-        self.assertEqual(self.value("do[0]", "opad", "IOTYPE=LVCMOS33"), (3238, 4943, 4943))
+        self.assertEqual(self.value("do[0]", "opad", "IOTYPE=LVCMOS33"), (3238, 5265, 5265))   # slowest 3.3 V output: 4 mA SLOW
         self.assertEqual(self.value("do[0]", "opad", "IOTYPE=LVCMOS25", "VCCIO=2.5"), (5790, 6077, 6077))
         self.assertIsNone(self.value("do[0]", "opad", "IOTYPE=LVCMOS18", "VCCIO=1.8"))
         self.assertEqual(self.value("osclk", "opad", "IOTYPE=LVCMOS33")[0], 3216)

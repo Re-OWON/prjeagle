@@ -1,6 +1,7 @@
 """prjeagle.uarch_timing on a synthetic chipdb meta carrying pip_class_idx."""
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -36,6 +37,18 @@ class PadNorm(unittest.TestCase):
             res = uarch_timing.pad_norm(tab, 4)
         self.assertEqual(res, {"PAD\tDRIVE=4;IOTYPE=LVCMOS25\tdo[0]\topad": [5790, 6077, 6077],
                                "PAD\tDRIVE=4;IOTYPE=LVCMOS33\tdo[0]\topad": [1, 2, 3]})
+
+    def test_shipped_slow_output_has_one_delay_per_bank_voltage(self):
+        # the 2.5 V value under the plain name would time every slow output of a 3.3 V bank 0.8 ns too late
+        with open(os.path.join(os.path.dirname(uarch_timing.__file__), "data", "eg4x20", "eg4_iopath.json")) as h:
+            tab = json.load(h)
+        key = "PAD\tDRIVE=4;IOTYPE=%s;MODE=OUT%s\tdo[0]\topad"
+        self.assertEqual(tab[key % ("LVCMOS25", ";PULLMODE=NONE;TSMUX=0|INV")], [5010, 5265, 5265])
+        self.assertEqual(tab[key % ("LVCMOS25", ";PULLMODE=NONE;TSMUX=0|INV;VCCIO=2.5")], [5790, 6077, 6077])
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = uarch_timing.pad_norm(tab, 4)
+        self.assertEqual(res[key % ("LVCMOS33", "")], [5010, 5265, 5265])
+        self.assertEqual(res[key % ("LVCMOS25", "")], [5790, 6077, 6077])
 
     def test_merged_keys_that_disagree_are_refused(self):
         tab = {"PAD\tIOTYPE=X;PULLMODE=UP\tdo\tpad": [1, 2, 3], "PAD\tIOTYPE=X;PULLMODE=NONE\tdo\tpad": [1, 2, 4]}
