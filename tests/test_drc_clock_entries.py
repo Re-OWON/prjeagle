@@ -52,6 +52,14 @@ class ClockEntries(unittest.TestCase):
         self.refused_reentry(SPAN + to_premux(0, 2) + [["x16y0", "CLK1", "GCLK7"], [PREMUX, "VPMX3B", "PIBCLK3"]],
                              "PIBCLK3 <- x16y0/CLK1 <- GCLK7")
 
+    def test_port_2_of_the_left_premux(self):
+        self.refused_reentry([["x0y36", "CLK0", "GCLK7"], ["gclk_premux_x0y37", "HPMX1L", "PIBCLK2"]],
+                             "gclk_premux_x0y37/PIBCLK2 <- x0y36/CLK0 <- GCLK7")
+
+    def test_port_0_of_the_bottom_premux(self):
+        self.refused_reentry([["x19y0", "CLK0", "GCLK7"], [PREMUX, "VPMX3B", "PIBCLK0"]],
+                             "gclk_premux_x19y0/PIBCLK0 <- x19y0/CLK0 <- GCLK7")
+
     def test_global_line_further_back(self):
         # both entries stand in one clock tile; the second is fed from a global line two tiles away
         self.refused_reentry(SPAN + to_premux(0, 2) + [
