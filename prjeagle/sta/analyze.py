@@ -24,7 +24,7 @@ import sys
 import types
 
 from ..diffpads import LVDS
-from .sdf import pad_delay, use_db as dec_sdf_use_db
+from .sdf import ROUTE_LINE, pad_delay, use_db as dec_sdf_use_db
 
 
 def isnet(e):
@@ -59,6 +59,39 @@ def clknet(inst, cp):
     pins = cells[inst][1]
     el = pins.get(cp) or (pins.get(PADCLK.get(cp, cp), [""]) if cells[inst][0] == "EG_PHY_PAD" else [""])
     return el[0] if el and isnet(el[0]) else None
+
+
+def shared_clock(routes):
+    """The clock pieces that all routes have in common, from the driver on: (band in ps, names of the pieces), (0, "none")
+    without any. One wire has one delay at a time, so its band is no difference between two registers. Rising and falling
+    edge each have a band of their own; the smaller one is common to every pair of edges."""
+    k = 0
+    while all(len(r) > k for r in routes) and len({r[k][0] for r in routes}) == 1:
+        k += 1
+    if not k:
+        return 0, "none"
+    rmin, rmax, fmin, fmax = routes[0][k - 1][4:8]
+    names = ["%s->%s" % (c, re.sub(r"[^\w,]+", "", hop[0])) for hop in routes[0][:k] for c in hop[3]]
+    return min(rmax - rmin, fmax - fmin), "+".join(names) or "none"
+
+
+def edge_lines(windows, routes):
+    """One line per input register that samples at both clock edges: its window per data edge, and the band of the clock
+    pieces shared by all such registers of its clock net. windows = [(ball, pad, clock net, {edge: (buffer min, buffer max,
+    setup, hold)}, clock min, clock max)] in ps, routes = {pad: route}. The clock is taken at its earliest and latest over
+    both clock edges, because either clock edge can meet either data edge."""
+    nets = collections.defaultdict(list)
+    for w in windows:
+        nets[w[2]].append(w[1])
+    shared = {ck: shared_clock([routes[n] for n in ns]) for ck, ns in nets.items() if all(n in routes for n in ns)}
+    for ball, n, ck, edges, cmn, cmx in sorted(windows, key=lambda w: w[:3]):
+        if ck not in shared:
+            yield "IOREG EDGES VOID %s %s clk %s: the SDF has no clock route of every register on this net" % (ball, n, ck)
+            continue
+        yield "IOREG EDGES %-14s %s clk %s %s shared by %d registers: band %.3f in %s" % (
+            ball, n, ck, " ".join("%s setup %.3f hold %.3f" % (e, (dmx - cmn + su) / 1000, (cmx - dmn + hd) / 1000)
+                                  for e, (dmn, dmx, su, hd) in edges.items()),
+            len(nets[ck]), shared[ck][0] / 1000, shared[ck][1])
 
 
 def clkarr(inst, cp):
@@ -302,6 +335,7 @@ def main():
                     loads[e].append((n, pname(p, k, len(el))))
 
     sdf = open(A.sdf).read()
+    routes = {n: json.loads(r) for n, r in re.findall(r"^%s(\S+) \S+ (.*)$" % re.escape(ROUTE_LINE), sdf, re.M)}
     port, iop, setup, portmin, hold = {}, collections.defaultdict(dict), {}, {}, {}
     iopmin = collections.defaultdict(dict)   # min column (clock pad ipad -> di for the IDDR window at the clock ball)
     for m in re.finditer(r'\(CELL\s*\(CELLTYPE "(\w+)"\)\s*\(INSTANCE (\S+?)\)(.*?)\n  \)', sdf, re.S):
@@ -465,6 +499,7 @@ def main():
                     del REGOUT_PAD[n]
         pad_rows = []
         ioreg_win = []
+        edge_win = []   # the same registers, those that sample at both clock edges
         from . import sdf as dec_sdf   # its VCCIO group rule (one source for SDF pad arcs and IDDR ball arcs)
         gvcc = dec_sdf.adc_vccio(A.adc) if A.adc else dec_sdf.decoded_vccio(types.SimpleNamespace(cells={
             n: {"type": "PAD", "params": p, "tile": n} for n, p in PRM.items() if re.search(r"x\d+y\d+", n)}))
@@ -510,6 +545,14 @@ def main():
                 ioreg_win.append((ball, n, clknet(n, cp), min(d), max(d), portmin.get((n, cp), 0), clkarr(n, cp),
                                   su, hd, ("rise+fall" if pr.get("IDDRMODE") in ("DDRX1", "DDRX2") else "rise") +
                                   " vccio %s %s" % (padvccio(n), vsrc(n))))
+                if pr.get("IDDRMODE") in ("DDRX1", "DDRX2"):
+                    # library order: rise min, rise max, fall min, fall max of the data edge; the check at the ball of a
+                    # pad with a delay element has no value per edge, so both edges take the whole window
+                    b4, s4, h4 = libv(key), libv(IDFF_SU), libv(IDFF_HD)
+                    edge_win.append((ball, n, clknet(n, cp), {
+                        e: (min(d), max(d), su, hd) if n in delay_pads else
+                        (min(b4[k:k + 2]), max(b4[k:k + 2]), max(s4[k:k + 2]), max(h4[k:k + 2]))
+                        for e, k in (("rise", 0), ("fall", 2))}, portmin.get((n, cp), 0), clkarr(n, cp)))
             if pr.get("DO_DFFMODE") == "FF" and "osclk" not in iop[(n, "opad")] and (n, "osclk") not in IOREG_VOID:
                 IOREG_NOARC.add((n, "opad"))   # the SDF writer refused a fallback: no row, VOID
                 print("IOREG VOID: %s (%s) output register, no osclk -> opad IOPATH in the SDF" % (n, ball))
@@ -578,6 +621,8 @@ def main():
                   "root: setup %.3f hold %.3f%s" % (ball, n, ck, edges, dmn / 1000, dmx / 1000, cmn / 1000, cmx / 1000,
                                                     su / 1000, hd / 1000, (dmx - cmn + su) / 1000, (cmx - dmn + hd) / 1000,
                                                     atball))
+        for line in edge_lines(edge_win, routes):
+            print(line)
         if IOREG_NOTE:
             print("IOREG clk routed, no register mode (not timed): %s" % " ".join(sorted(IOREG_NOTE)))
         # any IOREG VOID fails the run (the caller judges rc; a VOID pad's endpoints vanish)

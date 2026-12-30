@@ -434,7 +434,8 @@ def ff_used(nl, c):
 
 # netlist register clock pins (= prjeagle.sta.analyze CLKPINS). Pads: clk, or ipclk / osclk when the IO register is clocked through
 # the ipclkswi / osclkswi node ODDR pads on osclk had no clock-tree route -> no CRPR credit)
-CLOCK_PINS = ("clk", "clka", "clkb", "clkr", "clkw", "ipclk", "osclk")
+CLOCK_PINS = ("clk", "clka", "clkb", "clkr", "clkw", "ipclk", "osclk", "isclk")
+ROUTE_LINE = "  // CLOCK ROUTE "   # SDF comment: cell, clock pin, JSON list of route_ports' trunk entries
 
 
 def pad_clock_root(nl, n):
@@ -494,7 +495,8 @@ def route_ports(arch, tg, nl, lib):
                     seen_fixed.add((sn, dn))
                     used_fixed[sn] += 1
     out = {}
-    trunk = {}   # clock pins: route from the driver as [node, prefix min, prefix max] per hop (CRPR common path)
+    trunk = {}   # clock pins: route from the driver as [node, prefix min, prefix max] per hop (CRPR common path),
+                 # then the wire classes of the hop and the four prefix sums rise min, rise max, fall min, fall max
     for k, hops in paths.items():
         hs = []
         desc = []
@@ -506,7 +508,7 @@ def route_ports(arch, tg, nl, lib):
                 desc.append("%s/%d" % (c, fo))
             if k[1] in CLOCK_PINS:
                 pmn, _, pmx = T.path_delay(hs) if hs else (0, 0, 0)
-                pfx.append([str(dn), pmn, pmx])
+                pfx.append([str(dn), pmn, pmx, list(cls), *(sum(h[k] for h in hs) for k in range(4))])
         mn, _, mx = T.path_delay(hs) if hs else (0, 0, 0)
         out[(k[0], sdf_pin(k[1]))] = (mn, mx, desc)
         if pfx:
@@ -935,6 +937,12 @@ def cmd_write(a):
         if chks:
             lines += ['    (TIMINGCHECK'] + chks + ['    )']
         lines.append('  )')
+        if c["type"] == "PAD" and c["params"].get("IDDRMODE") in ("DDRX1", "DDRX2"):
+            # the clock that samples the ball: which pieces of it two pads share is in the route only, not in the PORT sums
+            pin = "isclk" if word_pad(c) else "ipclk"
+            route = trunk.get("%s %s" % (cn, pin)) or not word_pad(c) and trunk.get("%s clk" % cn)
+            if route:
+                lines.append(ROUTE_LINE + "%s %s %s" % (cn, pin, json.dumps(route)))
     lines.append(')')
     open(a.o, "w").write("\n".join(lines) + "\n")
     msg = ["routing: %s" % dict(stat), "IOPATH: %s" % dict(istat)]

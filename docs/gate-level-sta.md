@@ -35,7 +35,8 @@ crossing, fanout bucket), IOPATH = cell arcs, TIMINGCHECK = TD's setup / hold ch
 are learned from a TD SDF (`learn` subcommand: `TD.sdf TD.pnl TDROUTE.v design.v decoded.json -o IOP.json
 [--checks CHECKS.json] [--merge]`); they derive from vendor output and are not part of this repository.
 `--adc FILE` takes the VCCIO group voltages from a TD `.adc`, `--clktree FILE` writes the clock-pin routes with
-prefix delays for the hold pass. `cmp` compares an SDF with TD's SDF of the same bitstream.
+prefix delays for the hold pass. A pad register that samples at both clock edges also gets its clock route as a comment
+line of the SDF (`// CLOCK ROUTE`); `analyze --io` reads it. `cmp` compares an SDF with TD's SDF of the same bitstream.
 
 ## prjeagle.sta.analyze
 
@@ -48,6 +49,13 @@ the exit code; `UNJUDGED: <n> endpoints with no launch in any clock (first: ...)
 An input launched only by another clock is not in that count: see `--cross`. `--db` supplies `timing/timinglib.json` (pad IO-register setup / hold, IDDR ball arcs), or pass `--timinglib FILE`.
 
 A 1:4 input register (IDDRMODE DDRX2) is timed as a register: `ipclk` launches `diq[0..3]`, and an arc without a learned key is a REFUSED line and an IOREG VOID. The vendor tool lists no checks for this pad, so the ball against `isclk` and the recovery and removal of `rst` against `ipclk` take the speed model values of the 1:2 register (line IOREG ASSUMED); `rst` against `isclk` is not timed (line IOREG UNTIMED).
+
+`--io` prints for every pad register that samples at both clock edges one line `IOREG EDGES`: setup and hold window at the
+clock root for a rising and for a falling data edge, and the band (highest minus lowest delay) of the clock pieces that all
+such registers of the clock net share, with the names of these pieces. The windows contain the band. Where only the
+difference between the registers counts, because the clock is shifted against all of them together, it is taken off once
+from setup plus hold. That the rising and the falling edge of one wire lie at the same place of their bands is assumed.
+`IOREG EDGES VOID` = an SDF without the clock routes (written by an older version).
 
 ## prjeagle.sta.compare
 
