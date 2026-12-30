@@ -1,4 +1,4 @@
-eg4_iopath.json   cell delays (IOPATH) per cell type, configuration and pin pair, 2937 keys
+eg4_iopath.json   cell delays (IOPATH) per cell type, configuration and pin pair, 2938 keys
 eg4_checks.json   setup and hold limits per cell type, configuration and pin pair, 6160 keys
 
 Learned from the output of Anlogic TD 5.0.3 (SDF files) on our own test designs on 2026-12-23 by
@@ -10,6 +10,8 @@ clock outputs) and of a 2.5 V output, 4 check keys of slices. No key of 2026-12-
 recovery or removal line for a 1:4 input register, so the check table has no key for it.
 Designs: lvds_board lvds_spread (two placements of the same pads, equal values)
 
-Added on 2026-12-30 with the same script and tool version: 1 delay key of a slow 4 mA output (LVCMOS33 SLOW) in a 3.3 V bank. Its
-bits are those of LVCMOS25, so it carries that name, without a VCCIO term. The key of the 2.5 V bank (VCCIO=2.5) keeps its value.
+Added on 2026-12-30 with the same script and tool version: 2 delay keys of a slow 4 mA output (LVCMOS33 SLOW) in a 3.3 V bank. Their
+bits are those of LVCMOS25, so they carry that name, without a VCCIO term. The key with TO_DFFMODE=LATCH is that of the 18 pad sites
+which have the bits of a tristate latch in every design (learned on ball T6); both keys have the same value. The key of the 2.5 V
+bank (VCCIO=2.5) keeps its value.
 Design: io_slow33
