@@ -9,6 +9,8 @@ Added on 2026-12-30 with the same script and tool version: 15 delay keys of LVDS
 clock outputs) and of a 2.5 V output, 4 check keys of slices. No key of 2026-12-23 changed its value. TD writes no setup, hold,
 recovery or removal line for a 1:4 input register, so the check table has no key for it.
 Designs: lvds_board lvds_spread (two placements of the same pads, equal values)
+The same two designs with every LVDS25 pad named LVDS33 and the 2.5 V outputs named LVCMOS33 SLOW (a 3.3 V bank) gave the same
+values for all 14 LVDS keys.
 
 Added on 2026-12-30 with the same script and tool version: 2 delay keys of a slow 4 mA output (LVCMOS33 SLOW) in a 3.3 V bank. Their
 bits are those of LVCMOS25, so they carry that name, without a VCCIO term. The key with TO_DFFMODE=LATCH is that of the 18 pad sites
