@@ -16,15 +16,16 @@ import os
 import sys
 
 from . import timing as T  # noqa: E402
+from .sta.sdf import ADC_VOLT
 
 
 # PAD keys in the uarch's terms: TD's pad arcs select on MODE / IOTYPE / DRIVE / SLEWRATE / register settings only
-# (TD db), so PULLMODE and TSMUX (0 and INV share bits, the decode lists both) leave the signature; keys of a
-# non-3.3 V group (VCCIO=<v>) are left out: nextpnr cells carry no bank voltage and every VCCIO group of the
-# target board is 3.3 V. Keys that become equal must agree on the value, else refused.
+# (TD db), so PULLMODE and TSMUX (0 and INV share bits, the decode lists both) leave the signature. nextpnr cells
+# carry no bank voltage (VCCIO=<v>, on the keys of a non-3.3 V group): the term goes where the IOTYPE names the same
+# voltage, a key with another one is left out and counted. Keys that become equal must agree on the value, else refused.
 # HYPOTHESIS H-pad-pull-tsmux: the PULLMODE / TSMUX drop rests on the TD db attribute
 # list; no TD oracle with a PULLUP pad or a TSMUX=INV pad compares the timed arcs yet.
-PAD_DROP = ("PULLMODE=", "TSMUX=")
+PAD_DROP = ("PULLMODE=", "TSMUX=", "VCCIO=")
 
 
 def pad_norm(tab, nf):
@@ -33,13 +34,14 @@ def pad_norm(tab, nf):
         f = k.split("\t")
         if len(f) == nf and f[0] == "PAD":
             kv = f[1].split(";")
-            if any(x.startswith("VCCIO=") for x in kv):
+            cfg = dict(x.split("=", 1) for x in kv if "=" in x)
+            if "VCCIO" in cfg and ADC_VOLT.get(cfg.get("IOTYPE")) != cfg["VCCIO"]:
                 skipped += 1
                 continue
             f[1] = ";".join(x for x in kv if not x.startswith(PAD_DROP))
             k = "\t".join(f)
         if k in res and res[k] != v:
-            raise SystemExit("uarch_timing: PAD keys merged by PULLMODE/TSMUX disagree: %r %r vs %r" % (k, res[k], v))
+            raise SystemExit("uarch_timing: PAD keys merged by PULLMODE/TSMUX/VCCIO disagree: %r %r vs %r" % (k, res[k], v))
         res[k] = v
     print("PAD keys: %d -> %d after PULLMODE/TSMUX merge, %d VCCIO-tagged left out" % (
         sum(1 for k in tab if k.startswith("PAD\t")), sum(1 for k in res if k.startswith("PAD\t")), skipped))

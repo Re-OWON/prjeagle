@@ -18,6 +18,16 @@ class PadNorm(unittest.TestCase):
         self.assertEqual(pads, ["PAD\tIOTYPE=LVCMOS33\tdo\tpad"])
         self.assertEqual(res[pads[0]], [40, 41, 42])
 
+    def test_a_bank_voltage_that_the_iotype_names_leaves_the_signature(self):
+        # LVCMOS25 in a 2.5 V bank is served without the term, else nextpnr has no delay for such a pad; a pad in a
+        # bank of another voltage than its IOTYPE has other delays: left out and counted
+        tab = {"PAD\tDRIVE=4;IOTYPE=LVCMOS25;TSMUX=0|INV;VCCIO=2.5\tdo[0]\topad": [5790, 6077, 6077],
+               "PAD\tDRIVE=4;IOTYPE=LVCMOS33;TSMUX=0|INV;VCCIO=2.5\tdo[0]\topad": [99, 99, 99]}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            res = uarch_timing.pad_norm(tab, 4)
+        self.assertEqual(res, {"PAD\tDRIVE=4;IOTYPE=LVCMOS25\tdo[0]\topad": [5790, 6077, 6077]})
+        self.assertIn("PAD keys: 2 -> 1 after PULLMODE/TSMUX merge, 1 VCCIO-tagged left out", log.getvalue())
+
     def test_merged_keys_that_disagree_are_refused(self):
         tab = {"PAD\tIOTYPE=X;PULLMODE=UP\tdo\tpad": [1, 2, 3], "PAD\tIOTYPE=X;PULLMODE=NONE\tdo\tpad": [1, 2, 4]}
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
