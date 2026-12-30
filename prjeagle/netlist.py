@@ -730,7 +730,8 @@ class Netlist:
         t_rom t_s7ram, stock) -> not checked. Without one the decode takes the wire's net (GND = 0, an INV param inverts):
         a value != PIBTEST = anomaly 'pibtest differs' (eg4_drc R7 ERROR); CLKS<k>MUX INV (TD t_cov) <-> every *CLKMUX param of
         the cell on clk<k> INV. Routed (non-constant) pins: PIBTEST 0 = pass-through, INV = the cell's own INV mux param mirrored
-        (TD t_cov: 20 pins, INCEMUX/OUTCEMUX/OUTRSTMUX INV), 1 never seen routed -> (PIBTEST INV) != (param INV) or PIBTEST 1
+        (TD t_cov: 20 pins, INCEMUX/OUTCEMUX/OUTRSTMUX INV). The bits of 1 are those of INV and those of the arc from GND, and some
+        arcs have the latter too (GCLK6 into ce1, ce3), so 1 on a routed pin is INV. (PIBTEST INV or 1) != (param INV)
         = 'pibtest differs' (HYPOTHESIS H-p12-pibtest-routed; TD writes 0 behind routed arcs, e.g. tiles x8y23 / x8y25)."""
         pib = {}
         for d in self.dec.values():
@@ -773,7 +774,7 @@ class Netlist:
                 par = next((q for q in pars if q not in ("0", "1")), None)
                 self.pibtest_checked = getattr(self, "pibtest_checked", 0) + 1
                 if net is None:   # routed: PIBTEST mirrors the cell's INV param, else 0
-                    if want == "1" or (want == "INV") != (par == "INV"):
+                    if (want in ("1", "INV")) != (par == "INV"):
                         self.anomalies["pibtest differs: %s.%s pib %s routed param %s" % (c["type"], port, want, par)] += 1
                     continue
                 got = {"0": "1", "1": "0"}[net] if par == "INV" else net
