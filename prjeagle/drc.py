@@ -38,7 +38,8 @@ Rules (ERROR = certainly broken on silicon, WARNING = suspicious, INFO = noted, 
       WARNING every open -> GND change against a reference decode on such pins .
   R7  ERROR   decoder anomaly "iol iogclk without its gclk_to_io / iospine enable" (IO-register clock through a
               bit-less join: no clock on silicon, black screen); decoder anomaly "pibtest differs" (a block CE / SR
-              constant of the decode != the pib PIBTEST value).
+              constant of the decode != the pib PIBTEST value); decoder anomaly "clock tile without pip group" (the tile
+              loses all its arcs, so R9, R10 and R11 do not see a clock that passes it).
   R8  (uarch only) new LUT4 / DFF in a whole-slice cell's slice without a free half / with differing settings.
   R9  ERROR   EMB32K clka / clkb fed by local fabric routing (tile clk0 / clk1 <- local*) instead of the global
               clock network: silicon tests si8 / si10 vs si11: writes and OUTREG clock, the read latch
@@ -337,6 +338,10 @@ def r7_anomalies(F, anomalies):
     pib = {k: v for k, v in anomalies.items() if k.startswith("pibtest differs")}
     if pib:   # block control constant (CE / SR) of the decode != TD's PIBTEST value: the model runs another block
         F.add("R7", ERROR, "block control constant(s) differ from the pib PIBTEST value (decoder: pibtest differs)", sorted(pib))
+    lost = sorted(k for k in anomalies if k.startswith("clock tile without pip group"))
+    if lost:
+        F.add("R7", ERROR, "clock tile(s) the decoder cannot match to the routing architecture: their arcs are lost, R9, R10 and "
+              "R11 do not see them", lost)
 
 
 def check_decoded(nl_dir, cfg2=None, anomalies=None, ref_dir=None, tiles=None):
